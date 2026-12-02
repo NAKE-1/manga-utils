@@ -98,10 +98,13 @@ export function isWebViewWarmup(msg: string | null | undefined): boolean {
   return /downloading\/starting Chromium|in-app WebView/i.test(msg)
 }
 
-/** Dev-tunable entries-per-page (localStorage `dev.pageSize`); default 60. */
+/** Dev-tunable entries-per-page (localStorage `dev.pageSize`); default 60.
+ *  Snapped to a multiple of 12 in [12,192] so a page fills whole rows of the
+ *  cover grid (3-wide on phone, 4-wide >=520px; 12 divides both). */
 export const pageSize = (): number => {
   const n = parseInt(localStorage.getItem('dev.pageSize') || '', 10)
-  return Number.isFinite(n) && n > 0 ? n : 60
+  if (!Number.isFinite(n) || n <= 0) return 60
+  return Math.min(192, Math.max(12, Math.round(n / 12) * 12))
 }
 export interface HistoryPage { items: HistoryItem[]; total: number }
 export interface HistoryItem {

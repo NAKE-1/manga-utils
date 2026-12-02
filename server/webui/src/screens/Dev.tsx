@@ -488,9 +488,9 @@ export function Dev() {
           <div className="set-row-label">Entries per page</div>
           <div className="set-hint">How many items each page shows in Library and Continue reading. Lower = faster loads on a big library.</div>
           <div className="stepper">
-            <button className="step-btn" disabled={pgSize <= 10} onClick={() => { const v = pgSize - 10; setPgSize(v); localStorage.setItem('dev.pageSize', String(v)) }}>−</button>
+            <button className="step-btn" disabled={pgSize <= 12} onClick={() => { const v = pgSize - 12; setPgSize(v); localStorage.setItem('dev.pageSize', String(v)) }}>−</button>
             <span className="step-val">{pgSize}</span>
-            <button className="step-btn" disabled={pgSize >= 200} onClick={() => { const v = pgSize + 10; setPgSize(v); localStorage.setItem('dev.pageSize', String(v)) }}>+</button>
+            <button className="step-btn" disabled={pgSize >= 192} onClick={() => { const v = pgSize + 12; setPgSize(v); localStorage.setItem('dev.pageSize', String(v)) }}>+</button>
           </div>
         </div>
         <div className="set-card">
