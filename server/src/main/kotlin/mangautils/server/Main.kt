@@ -3375,6 +3375,8 @@ internal fun isGatedNotDown(host: String?, error: String?): Boolean =
 private fun cfState(sourceId: Long): String =
     if (!CloudflareState.isBlocked(sourceId)) "green" else if (cloudflareBypassOn()) "orange" else "red"
 
-/** A source's language is visible if no filter is set, it's language-agnostic, or it's selected. */
+/** A source's language is visible if no filter is set, it has no language tag, or it's selected. An
+ *  "all"-language source (MangaDex-all, Lunar-all) obeys the filter like any other code: shown only
+ *  when nothing is selected or the ALL chip is ticked, so it stops duplicating its own per-language rows. */
 private fun langVisible(lang: String, visible: List<String>): Boolean =
-    visible.isEmpty() || lang.isBlank() || lang.equals("all", true) || visible.any { it.equals(lang, true) }
+    visible.isEmpty() || lang.isBlank() || visible.any { it.equals(lang, true) }

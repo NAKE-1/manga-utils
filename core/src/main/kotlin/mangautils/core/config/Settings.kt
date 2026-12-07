@@ -53,7 +53,8 @@ data class Settings(
     /** Override where downloads are saved (absolute path). Null = default `<dataDir>/downloads`. */
     val downloadDir: String? = null,
     /** Languages whose sources are shown in the web UI (codes like "en", "fr"). Empty = all;
-     *  language-agnostic sources ("all"/blank) are always shown. Defaults to English only. */
+     *  untagged (blank-lang) sources are always shown; an "all"-language source obeys the filter
+     *  (pick the ALL code to see it). Defaults to English only. */
     val visibleLanguages: List<String> = listOf("en"),
     /** Default language filter for `ext list` and the friendly search picker (null = all). */
     val defaultLanguage: String? = null,
