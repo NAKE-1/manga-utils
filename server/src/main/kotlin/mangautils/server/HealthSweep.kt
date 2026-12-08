@@ -78,7 +78,15 @@ object HealthSweep {
 
     private fun runSweep() {
         try {
-            val ids = InstalledStore.list().flatMap { it.sources }.map { it.id }.distinct()
+            // Only probe sources the UI actually shows (same visibleLanguages filter as /api/sources).
+            // A multi-language extension ships one source per language (MangaDot = 108, MangaDex = 62);
+            // probing the 180+ language variants you filtered out just wastes the sweep and pings you
+            // about "MangaDot is unreachable" for a language instance you never use — indistinguishable
+            // from your EN one, since every variant shares the name.
+            val visible = runCatching { SettingsStore.get().visibleLanguages }.getOrDefault(emptyList())
+            val ids = InstalledStore.list().flatMap { it.sources }
+                .filter { visible.isEmpty() || it.lang.isBlank() || visible.any { v -> v.equals(it.lang, true) } }
+                .map { it.id }.distinct()
             total = ids.size
             val pool = Executors.newFixedThreadPool(4) { r -> Thread(r, "health-probe").apply { isDaemon = true } }
             try {
