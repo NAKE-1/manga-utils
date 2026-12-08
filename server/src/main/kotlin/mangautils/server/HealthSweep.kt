@@ -52,6 +52,14 @@ object HealthSweep {
         }
         val host = runCatching { java.net.URI(r.baseUrl).host }.getOrNull()
         if (isGatedNotDown(host, r.error)) return GATED // CF/captcha gate — don't flip to down
+        // The API answered but only the cover image failed (e.g. MangaDex's cover CDN rate-limiting a
+        // single probe fetch). The source is reachable — browse/search/download work — so this is
+        // images-down, NOT an outage. Don't flip the source to down and don't page about it.
+        if (r.reached) {
+            SourceHealth.markUp(id); SourceHealth.markImagesDown(id)
+            if (wasDown) Notifier.onSourceTransition(srcName(id), down = false) // source itself recovered
+            return UP
+        }
         SourceHealth.markDown(id)
         if (!wasDown) Notifier.onSourceTransition(srcName(id), down = true) // newly down
         return DOWN

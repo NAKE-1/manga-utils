@@ -20,6 +20,9 @@ object Diagnostics {
         val sampleBytes: Long,
         val ok: Boolean,
         val error: String? = null,
+        /** The source API answered (popular() returned). False only when the site itself was unreachable;
+         *  true even when ok=false because just the cover image failed (images-down, not an outage). */
+        val reached: Boolean = true,
     )
 
     /** Resolve a real cover, then fetch it [samples] times: best time = latency, bytes/time = speed. */
@@ -29,7 +32,7 @@ object Diagnostics {
 
         val popular = runCatching { SourceBrowser.popular(sourceId, 1) }
         popular.exceptionOrNull()?.let {
-            return Result(name, base, 0.0, 0.0, 0, false, "Couldn't reach the source: ${it.message ?: it::class.simpleName}")
+            return Result(name, base, 0.0, 0.0, 0, false, "Couldn't reach the source: ${it.message ?: it::class.simpleName}", reached = false)
         }
         val thumb = popular.getOrNull()?.mangas?.firstNotNullOfOrNull { it.thumbnail_url?.takeIf(String::isNotBlank) }
             ?: return Result(name, base, 0.0, 0.0, 0, false, "The source returned no cover to test against")
