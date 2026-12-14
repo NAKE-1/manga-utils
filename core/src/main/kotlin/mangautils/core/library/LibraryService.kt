@@ -232,18 +232,23 @@ object LibraryService {
 
     /** Diff a freshly-fetched chapter list against the entry's snapshot: find new chapters/versions, newly
      *  unlocked, update the stored snapshot. Pure data - no network - whether the refs came from main or a worker. */
-    private fun diffEntry(entry: LibraryEntry, currentRefs: List<ChapterRef>, logLine: Boolean = true): UpdateResult {
+    internal fun diffEntry(entry: LibraryEntry, currentRefs: List<ChapterRef>, logLine: Boolean = true): UpdateResult {
         val knownUrls = entry.knownChapters.map { it.url }.toSet()
         // Group by chapter number so a new URL can be told apart: a number we've never had (a real new
         // chapter) vs another scan of one we already track. Same number-keying the download counts use.
         val knownNumbers = entry.knownChapters.map { it.number }.toSet()
         val now = System.currentTimeMillis()
         val fresh = currentRefs.filter { it.url !in knownUrls }
-        // A locked/scheduled chapter arrives with a placeholder number (Tapas gives 0), which would wrongly
-        // match an already-known number and get tagged "new version". A future-dated chapter is a genuinely
-        // new chapter, so classify it as one regardless of its placeholder number.
-        val newChapters = fresh.filter { it.number !in knownNumbers || it.dateUpload > now } // -> "!" badge + count
-        val newVersions = fresh.filter { it.number in knownNumbers && it.dateUpload <= now } // another scan; list marker only
+        // A locked/scheduled chapter arrives with a placeholder number (Tapas gives 0, ChapterNumber.of falls
+        // back to -1), which would wrongly match an already-known number and get tagged "new version". A
+        // future-dated chapter with a PLACEHOLDER number is a genuinely new chapter, so classify it as one.
+        // But a future-dated chapter whose REAL number we already own is just a new scan version (e.g.
+        // Atsumaru re-uploads a dated duplicate) - it belongs in newVersions ("new ver" tag), NOT the "!"
+        // badge, or it sticks forever: the per-url badge clears only when you read that exact url, and you
+        // read the number via a different version's url.
+        val placeholderFuture = { r: ChapterRef -> r.dateUpload > now && r.number <= 0f }
+        val newChapters = fresh.filter { it.number !in knownNumbers || placeholderFuture(it) } // -> "!" badge + count
+        val newVersions = fresh.filter { it.number in knownNumbers && !placeholderFuture(it) } // another scan; list marker only
         // newlyUnlocked: chapters known AND locked at the last check that have since unlocked. Sources like
         // Tapas list a scheduled chapter with a FUTURE date_upload; once it passes we auto-download it.
         val newlyUnlocked = computeNewlyUnlocked(entry.knownChapters, currentRefs, entry.lastCheckedAt, now)
