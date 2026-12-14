@@ -1738,6 +1738,17 @@ fun Application.module() {
             call.respond(CountDto(n))
         }
 
+        // Clear specific chapters' "new"/"new ver" flags for ONE series - badge only, does NOT touch
+        // read-state (unlike /api/read, whose markChapterSeen rides along with a read write). Used to scrub
+        // stale duplicate-version badges without marking the dup read.
+        post("/api/library/clear-new-chapters") {
+            val id = call.querySourceId() ?: return@post call.respond(HttpStatusCode.BadRequest)
+            val manga = call.queryParam("manga") ?: return@post call.respond(HttpStatusCode.BadRequest)
+            val urls = runCatching { call.receive<BulkReadDto>().chapters }.getOrDefault(emptyList())
+            if (urls.isNotEmpty()) withContext(Dispatchers.IO) { LibraryService.markChaptersSeen(id, manga, urls) }
+            call.respond(HttpStatusCode.OK)
+        }
+
         // ---- Per-manga state for the detail page (in-library + read + bookmarked) ----
         get("/api/manga/state") {
             val id = call.querySourceId() ?: return@get call.respond(HttpStatusCode.BadRequest)
