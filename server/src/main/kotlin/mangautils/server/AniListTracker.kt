@@ -87,10 +87,12 @@ object AniListTracker {
     /** Public title search for the link picker. */
     fun search(q: String): List<SearchHit> {
         if (q.isBlank()) return emptyList()
+        // format_not: NOVEL excludes light novels AT THE SOURCE, so the 10 results are real comics and
+        // the manga isn't pushed out of the list by a higher-ranked novel of the same name.
         val query = """
             query (${'$'}q: String) {
               Page(perPage: 10) {
-                media(search: ${'$'}q, type: MANGA, sort: SEARCH_MATCH) {
+                media(search: ${'$'}q, type: MANGA, format_not: NOVEL, sort: SEARCH_MATCH) {
                   id title { romaji english } chapters averageScore status format
                   startDate { year } description(asHtml: false) coverImage { medium }
                 }
