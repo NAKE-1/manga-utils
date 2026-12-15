@@ -98,7 +98,10 @@ object AniListTracker {
             }
         """.trimIndent()
         val data = gql(query, buildJsonObject { put("q", q) }, null)
-        return data["Page"]!!.jsonObject["media"]!!.jsonArray.map { it.jsonObject }.map { m ->
+        return data["Page"]!!.jsonObject["media"]!!.jsonArray.map { it.jsonObject }
+            // Light novels (AniList format NOVEL) are not comics — exclude them from every match.
+            .filter { !it["format"]?.jsonPrimitive?.contentOrNull().equals("NOVEL", ignoreCase = true) }
+            .map { m ->
             val t = m["title"]!!.jsonObject
             val romaji = t["romaji"]?.jsonPrimitive?.contentOrNull()
             SearchHit(
