@@ -24,7 +24,7 @@ export function TrackMatchModal({ sourceId, mangaUrl, localTitle, localThumb, lo
   useEffect(() => {
     if (loadedOnce.current) return
     loadedOnce.current = true
-    api.trackMatch(sourceId, mangaUrl).then((m) => {
+    api.trackMatch(sourceId, mangaUrl, true).then((m) => {
       setMatch(m); setCands(m.candidates)
       const i = m.currentMediaId ? m.candidates.findIndex((c) => c.mediaId === m.currentMediaId) : 0
       setSel(i >= 0 ? i : 0)
@@ -115,7 +115,8 @@ export function TrackMatchModal({ sourceId, mangaUrl, localTitle, localThumb, lo
                 <div className="tmm-lbl">
                   AniList
                   {c && sel === 0 && !showSearch && typeof c.similarity === 'number' && <span className="tmm-auto">Auto-matched</span>}
-                  {c && typeof c.similarity === 'number' && <><span className="tmm-sim">{c.similarity}%</span><span className="tmm-dot" style={{ background: tierColor(c.tier) }} /></>}
+                  {c && typeof c.similarity === 'number' && <><span className="tmm-sim">title {c.similarity}%</span><span className="tmm-dot" style={{ background: tierColor(c.tier) }} /></>}
+                  {c && typeof c.coverSimilarity === 'number' && <span className="tmm-sim" title="perceptual cover match">cover {c.coverSimilarity}%</span>}
                 </div>
                 {!match ? <div className="tmm-hint">Searching AniList…</div> : !c ? <div className="tmm-hint">No match found — search or paste an ID below.</div> : (
                   <div className="tmm-row">

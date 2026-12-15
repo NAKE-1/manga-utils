@@ -166,7 +166,7 @@ export interface SolverTest {
 /** AniList connection status. The token itself is never returned by the API. */
 export interface TrackStatus { connected: boolean; username?: string | null; clientId: string; callbackPath: string; progressOnly: boolean; autoLinkOnAdd: boolean; autoLinkThreshold: number; autoSyncAfterScan: boolean }
 export interface TrackHit { mediaId: number; title: string; romaji?: string | null; chapters?: number | null; score?: number | null; status?: string | null; format?: string | null; year?: number | null; description?: string | null; cover?: string | null }
-export interface TrackMatchHit { mediaId: number; title: string; romaji?: string | null; chapters?: number | null; score?: number | null; status?: string | null; format?: string | null; year?: number | null; description?: string | null; cover?: string | null; similarity: number; tier: 'strong' | 'check' | 'weak' }
+export interface TrackMatchHit { mediaId: number; title: string; romaji?: string | null; chapters?: number | null; score?: number | null; status?: string | null; format?: string | null; year?: number | null; description?: string | null; cover?: string | null; similarity: number; tier: 'strong' | 'check' | 'weak'; coverSimilarity?: number | null }
 export interface TrackMatch { localTitle: string; currentMediaId?: number | null; candidates: TrackMatchHit[] }
 export interface TrackPreview { progress: number; status: string; drift: boolean }
 export interface TrackSyncResult { push: boolean; progress: number; status: string; reason: string; error?: string | null }
@@ -348,7 +348,7 @@ export const api = {
   trackSetOptions: (opts: { progressOnly?: boolean; autoLinkOnAdd?: boolean; autoLinkThreshold?: number; autoSyncAfterScan?: boolean }) =>
     fetch('/api/track/options', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(opts) }),
   trackSearch: (q: string) => getJson<TrackHit[]>(`/api/track/search?q=${encodeURIComponent(q)}`, 1, 20000),
-  trackMatch: (id: string, manga: string) => getJson<TrackMatch>(`/api/track/match?source=${id}&manga=${encodeURIComponent(manga)}`, 1, 20000),
+  trackMatch: (id: string, manga: string, covers = false) => getJson<TrackMatch>(`/api/track/match?source=${id}&manga=${encodeURIComponent(manga)}${covers ? '&covers=true' : ''}`, 1, 25000),
   trackPreview: (id: string, manga: string) => getJson<TrackPreview>(`/api/track/preview?source=${id}&manga=${encodeURIComponent(manga)}`),
   trackLinks: () => getJson<Record<string, number>>('/api/track/links'),
   trackLink: (id: string, manga: string) => getJson<{ mediaId: number | null }>(`/api/track/link?source=${id}&manga=${encodeURIComponent(manga)}`),

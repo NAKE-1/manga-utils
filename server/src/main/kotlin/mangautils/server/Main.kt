@@ -300,7 +300,7 @@ private data class LibraryDto(
 @Serializable private data class TrackLinkReqDto(val mediaId: Long = 0)
 @Serializable private data class TrackLinkDto(val mediaId: Long? = null)
 @Serializable private data class TrackSyncDto(val push: Boolean, val progress: Int, val status: String, val reason: String, val error: String? = null)
-@Serializable private data class TrackMatchHitDto(val mediaId: Long, val title: String, val romaji: String? = null, val chapters: Int? = null, val score: Int? = null, val status: String? = null, val format: String? = null, val year: Int? = null, val description: String? = null, val cover: String? = null, val similarity: Int, val tier: String)
+@Serializable private data class TrackMatchHitDto(val mediaId: Long, val title: String, val romaji: String? = null, val chapters: Int? = null, val score: Int? = null, val status: String? = null, val format: String? = null, val year: Int? = null, val description: String? = null, val cover: String? = null, val similarity: Int, val tier: String, val coverSimilarity: Int? = null)
 @Serializable private data class TrackMatchDto(val localTitle: String, val currentMediaId: Long? = null, val candidates: List<TrackMatchHitDto>)
 @Serializable private data class TrackPreviewDto(val progress: Int, val status: String, val drift: Boolean)
 @Serializable private data class TrackSyncRowDto(val source: Long, val manga: String, val title: String, val push: Boolean, val progress: Int, val status: String, val reason: String, val error: String? = null)
@@ -1903,11 +1903,26 @@ fun Application.module() {
             val localTitle = entry.title
             val hits = runCatching { withContext(Dispatchers.IO) { AniListTracker.search(localTitle) } }
                 .getOrElse { return@get call.respond(HttpStatusCode.BadGateway, ErrorDto(it.message ?: "search failed")) }
-            val ranked = hits.map { h ->
+            var ranked = hits.map { h ->
                 val pct = Math.round(TitleMatch.best(localTitle, listOfNotNull(h.title, h.romaji)) * 100).toInt()
                 val tier = if (pct >= 88) "strong" else if (pct >= 70) "check" else "weak"
                 TrackMatchHitDto(h.mediaId, h.title, h.romaji, h.chapters, h.score, h.status, h.format, h.year, h.description, h.cover, pct, tier)
             }.sortedByDescending { it.similarity }.take(5)
+            // Optional second signal: perceptual cover match for the top few (only when asked — the
+            // per-series confirm sets covers=true; bulk match-all leaves it off to stay fast).
+            if (call.queryParam("covers")?.toBoolean() == true) {
+                val localHash = entry.thumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?.let { runCatching { SourceImage.coverBytes(id, it) }.getOrNull() }
+                    ?.let { CoverHash.dhash(it) }
+                if (localHash != null) {
+                    ranked = ranked.mapIndexed { i, hit ->
+                        if (i < 3 && hit.cover != null) {
+                            val cs = CoverHash.fetch(hit.cover)?.let { CoverHash.dhash(it) }?.let { CoverHash.similarity(localHash, it) }
+                            hit.copy(coverSimilarity = cs)
+                        } else hit
+                    }
+                }
+            }
             call.respond(TrackMatchDto(localTitle, TrackStore.linkOf(id, url)?.mediaId, ranked))
         }
         // All links at once ("sourceId|mangaUrl" -> mediaId), so the library screen can mark matched series.
