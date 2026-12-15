@@ -133,11 +133,20 @@ object AniListTracker {
         }
     }
 
-    /** Verify a token and return the AniList username (for a "Connected as X" status), or null if invalid. */
-    fun verify(token: String): String? = runCatching {
-        gql("query { Viewer { id name } }", buildJsonObject {}, token)["Viewer"]?.jsonObject
-            ?.get("name")?.jsonPrimitive?.contentOrNull()
-    }.getOrNull()
+    /**
+     * Verify a token and return the AniList username, or null if the token is actually invalid.
+     * Rethrows [RateLimited] so the caller can tell "AniList is busy" apart from "bad token" instead of
+     * rejecting a good token during a rate-limit window.
+     */
+    fun verify(token: String): String? =
+        try {
+            gql("query { Viewer { id name } }", buildJsonObject {}, token)["Viewer"]?.jsonObject
+                ?.get("name")?.jsonPrimitive?.contentOrNull()
+        } catch (e: RateLimited) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
 
     /**
      * Push progress (and status, unless [status] is null for the "progress only" setting) for one entry.

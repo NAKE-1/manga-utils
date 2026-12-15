@@ -1847,10 +1847,13 @@ fun Application.module() {
         // ---- Tracker sync (AniList) ----
         // Connection status. Never returns the token itself (write-only secret).
         get("/api/track/status") {
+            // Read the username stored at connect time — do NOT call AniList here (status is polled
+            // often; re-verifying every time hammers the rate limit and makes a rate-limited account
+            // look disconnected).
             val token = TrackStore.token("anilist")
-            val username = token?.let { withContext(Dispatchers.IO) { AniListTracker.verify(it) } }
+            val username = if (token != null) TrackStore.config("anilistUser") else null
             call.respond(TrackStatusDto(
-                connected = token != null && username != null, username = username,
+                connected = token != null, username = username,
                 clientId = TrackStore.config("anilistClientId").orEmpty(),
                 progressOnly = TrackStore.config("progressOnly") == "1",
                 autoLinkOnAdd = TrackStore.config("autoLinkOnAdd") != "0",
@@ -1879,13 +1882,18 @@ fun Application.module() {
             val body = runCatching { call.receive<TrackTokenDto>() }.getOrNull() ?: return@post call.respond(HttpStatusCode.BadRequest)
             val tok = body.token.trim()
             if (tok.isBlank()) return@post call.respond(HttpStatusCode.BadRequest)
-            val username = withContext(Dispatchers.IO) { AniListTracker.verify(tok) }
-                ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorDto("token rejected by AniList"))
+            val username = try {
+                withContext(Dispatchers.IO) { AniListTracker.verify(tok) }
+            } catch (e: AniListTracker.RateLimited) {
+                return@post call.respond(HttpStatusCode.TooManyRequests, ErrorDto("AniList is rate-limiting right now — wait a minute and hit Connect again."))
+            } ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorDto("token rejected by AniList"))
             TrackStore.setToken("anilist", tok)
+            TrackStore.setConfig("anilistUser", username)
             call.respond(TrackStatusDto(connected = true, username = username))
         }
         post("/api/track/disconnect") {
             TrackStore.clearToken("anilist")
+            TrackStore.setConfig("anilistUser", "")
             call.respond(HttpStatusCode.OK)
         }
         // Public title search for the link picker.

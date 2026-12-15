@@ -346,7 +346,12 @@ export const api = {
     fetch('/api/track/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clientId }) }),
   trackSubmitToken: async (token: string): Promise<TrackStatus> => {
     const r = await fetch('/api/track/auth/anilist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) })
-    if (!r.ok) throw new Error((await r.text().catch(() => '')) || 'AniList rejected the token')
+    if (!r.ok) {
+      const t = await r.text().catch(() => '')
+      let msg = t
+      try { const j = JSON.parse(t); if (j?.error) msg = j.error } catch { /* non-JSON body */ }
+      throw new Error(msg || 'AniList rejected the token')
+    }
     return r.json() as Promise<TrackStatus>
   },
   trackDisconnect: () => fetch('/api/track/disconnect', { method: 'POST' }),
