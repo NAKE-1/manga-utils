@@ -84,9 +84,21 @@ object AniListTracker {
         }
     }
 
-    /** Public title search for the link picker. */
+    /**
+     * Public title search for the link picker. Long/quoted romaji titles sometimes return nothing from
+     * AniList, so strip quote characters and, if the full title finds nothing, retry with its first few
+     * words before giving up.
+     */
     fun search(q: String): List<SearchHit> {
-        if (q.isBlank()) return emptyList()
+        val clean = q.replace(Regex("[\"'“”‘’]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (clean.isBlank()) return emptyList()
+        val hits = rawSearch(clean)
+        if (hits.isNotEmpty()) return hits
+        val short = clean.split(' ').take(6).joinToString(" ")
+        return if (short.isNotBlank() && short != clean) rawSearch(short) else hits
+    }
+
+    private fun rawSearch(q: String): List<SearchHit> {
         // format_not: NOVEL excludes light novels AT THE SOURCE, so the 10 results are real comics and
         // the manga isn't pushed out of the list by a higher-ranked novel of the same name.
         val query = """
