@@ -102,8 +102,16 @@ export function Settings() {
   const [usbMsg, setUsbMsg] = useState<{ text: string; err: boolean } | null>(null)
   const [track, setTrack] = useState<TrackStatus | null>(null)
   const [trackClientId, setTrackClientId] = useState('')
+  const [tokenPaste, setTokenPaste] = useState('')
+  const [submittingToken, setSubmittingToken] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [syncMsg, setSyncMsg] = useState('')
+  async function submitToken() {
+    setSubmittingToken(true); setSyncMsg('')
+    try { const s = await api.trackSubmitToken(tokenPaste.trim()); setTrack(s); setTokenPaste(''); setSyncMsg(`Connected as ${s.username || 'your account'}`) }
+    catch (e) { setSyncMsg(e instanceof Error ? e.message : 'Token rejected') }
+    finally { setSubmittingToken(false) }
+  }
   function loadTrack() { api.trackStatus().then((t) => { setTrack(t); setTrackClientId(t.clientId) }).catch(() => {}) }
   async function saveClientId() {
     const id = trackClientId.trim()
@@ -113,7 +121,8 @@ export function Settings() {
   function connectAniList() {
     const id = trackClientId.trim()
     if (!id) { setSyncMsg('Enter your AniList client ID first'); return }
-    // OAuth2 implicit grant: token comes back in the redirect fragment, captured by /trackers/callback.
+    // Implicit grant via AniList's PIN redirect (registered as the client's redirect URL): AniList shows
+    // the access token for the user to copy and paste back here — no callback server needed.
     window.open(`https://anilist.co/api/v2/oauth/authorize?client_id=${encodeURIComponent(id)}&response_type=token`, '_blank')
   }
   async function disconnectAniList() {
@@ -851,18 +860,22 @@ export function Settings() {
           ) : (
             <>
               <div className="set-hint">
-                Push your read progress to AniList. One-time setup: create an API client at
-                <code> anilist.co → Settings → Developer</code>, set its redirect URL to the one below, paste the client ID, then Connect.
+                Push your read progress to AniList. One-time setup at <code>anilist.co → Settings → Developer → Create New Client</code>:
+                set the <b>Redirect URL</b> to exactly the value below (AniList shows you the token to copy — no callback needed), then paste the client ID here.
               </div>
-              <div className="set-kv"><span>Redirect URL to register</span><code>{(typeof location !== 'undefined' ? location.origin : '') + (track?.callbackPath || '/trackers/callback')}</code></div>
+              <div className="set-kv"><span>Redirect URL to register</span><code>https://anilist.co/api/v2/oauth/pin</code></div>
               <div className="set-row-label" style={{ marginTop: 12 }}>AniList client ID</div>
               <input className="set-input" value={trackClientId} onChange={(e) => setTrackClientId(e.target.value)} onBlur={saveClientId} placeholder="e.g. 12345" spellCheck={false} autoCapitalize="off" autoCorrect="off" />
               <div className="set-actions">
-                <button className="btn primary" disabled={!trackClientId.trim()} onClick={connectAniList}>Connect AniList</button>
-                <button className="btn" onClick={loadTrack}>I’ve connected — refresh</button>
-                {syncMsg && <span className="set-msg">{syncMsg}</span>}
+                <button className="btn" disabled={!trackClientId.trim()} onClick={connectAniList}>1 · Authorize on AniList →</button>
               </div>
-              <div className="set-hint" style={{ marginTop: 8 }}>A browser tab opens for you to authorize. When it says “connected”, come back and hit refresh. The token is stored on the server only (never shown again) and is never sent anywhere but AniList.</div>
+              <div className="set-row-label" style={{ marginTop: 12 }}>2 · Paste the token AniList showed you</div>
+              <input className="set-input" value={tokenPaste} onChange={(e) => setTokenPaste(e.target.value)} placeholder="Paste access token" spellCheck={false} autoCapitalize="off" autoCorrect="off" />
+              <div className="set-actions">
+                <button className="btn primary" disabled={!tokenPaste.trim() || submittingToken} onClick={submitToken}>{submittingToken ? 'Connecting…' : 'Connect'}</button>
+                {syncMsg && <span className={'set-msg' + (syncMsg.startsWith('Connected') ? '' : ' err')}>{syncMsg}</span>}
+              </div>
+              <div className="set-hint" style={{ marginTop: 8 }}>Authorizing opens a tab; AniList shows a long access token — copy it and paste it above. It’s stored on the server only (owner-only file, never shown again) and is only ever sent to AniList.</div>
             </>
           )}
         </div>

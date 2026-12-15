@@ -344,6 +344,11 @@ export const api = {
   trackStatus: () => getJson<TrackStatus>('/api/track/status'),
   trackSetClientId: (clientId: string) =>
     fetch('/api/track/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clientId }) }),
+  trackSubmitToken: async (token: string): Promise<TrackStatus> => {
+    const r = await fetch('/api/track/auth/anilist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) })
+    if (!r.ok) throw new Error((await r.text().catch(() => '')) || 'AniList rejected the token')
+    return r.json() as Promise<TrackStatus>
+  },
   trackDisconnect: () => fetch('/api/track/disconnect', { method: 'POST' }),
   trackSetOptions: (opts: { progressOnly?: boolean; autoLinkOnAdd?: boolean; autoLinkThreshold?: number; autoSyncAfterScan?: boolean }) =>
     fetch('/api/track/options', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(opts) }),
