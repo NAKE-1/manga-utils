@@ -20,7 +20,6 @@ import Workers from './screens/Workers'
 import Migrate from './screens/Migrate'
 import Relocate from './screens/Relocate'
 import ScanVersions from './screens/ScanVersions'
-import Trackers from './screens/Trackers'
 import { Dev } from './screens/Dev'
 import Webview from './screens/Webview'
 import { Stub } from './screens/Stub'
@@ -70,7 +69,6 @@ export function App() {
               <Route path="/migrate" element={<Migrate />} />
               <Route path="/relocate" element={<Relocate />} />
               <Route path="/scan-versions" element={<ScanVersions />} />
-              <Route path="/trackers" element={<Trackers />} />
               <Route path="/dev" element={<Dev />} />
               <Route path="/webview" element={<Webview />} />
               <Route path="/manga/:sourceId" element={<Detail />} />

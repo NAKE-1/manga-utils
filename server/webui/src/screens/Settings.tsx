@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api, Source, SettingsInfo, DiagResult, DevStats, VersionInfo, BackupJob, BackupResult, FlareTest, LocalBackup, TrackStatus } from '../api'
+import { api, Source, SettingsInfo, DiagResult, DevStats, VersionInfo, BackupJob, BackupResult, FlareTest, LocalBackup } from '../api'
 import { SourcePicker } from '../components/SourcePicker'
 import { ConfirmDialog, ConfirmSpec } from '../components/ConfirmDialog'
 import { THEMES, applyTheme, currentTheme } from '../themes'
@@ -100,45 +100,6 @@ export function Settings() {
   const [usbDir, setUsbDir] = useState('')
   const [usbJob, setUsbJob] = useState<BackupJob | null>(null)
   const [usbMsg, setUsbMsg] = useState<{ text: string; err: boolean } | null>(null)
-  const [track, setTrack] = useState<TrackStatus | null>(null)
-  const [trackClientId, setTrackClientId] = useState('')
-  const [tokenPaste, setTokenPaste] = useState('')
-  const [submittingToken, setSubmittingToken] = useState(false)
-  const [syncing, setSyncing] = useState(false)
-  const [syncMsg, setSyncMsg] = useState('')
-  async function submitToken() {
-    setSubmittingToken(true); setSyncMsg('')
-    try { const s = await api.trackSubmitToken(tokenPaste.trim()); setTrack(s); setTokenPaste(''); setSyncMsg(`Connected as ${s.username || 'your account'}`) }
-    catch (e) { setSyncMsg(e instanceof Error ? e.message : 'Token rejected') }
-    finally { setSubmittingToken(false) }
-  }
-  function loadTrack() { api.trackStatus().then((t) => { setTrack(t); setTrackClientId(t.clientId) }).catch(() => {}) }
-  async function saveClientId() {
-    const id = trackClientId.trim()
-    await api.trackSetClientId(id).catch(() => {})
-    loadTrack()
-  }
-  function connectAniList() {
-    const id = trackClientId.trim()
-    if (!id) { setSyncMsg('Enter your AniList client ID first'); return }
-    // Implicit grant via AniList's PIN redirect (registered as the client's redirect URL): AniList shows
-    // the access token for the user to copy and paste back here — no callback server needed.
-    window.open(`https://anilist.co/api/v2/oauth/authorize?client_id=${encodeURIComponent(id)}&response_type=token`, '_blank')
-  }
-  async function disconnectAniList() {
-    await api.trackDisconnect().catch(() => {})
-    loadTrack()
-  }
-  async function syncAll() {
-    setSyncing(true); setSyncMsg('')
-    try { const r = await api.trackSyncAll(); setSyncMsg(`Pushed ${r.pushed} of ${r.checked} linked series`) }
-    catch (e) { setSyncMsg(e instanceof Error ? e.message : 'Sync failed') }
-    finally { setSyncing(false) }
-  }
-  async function setTrackOpt(opts: { progressOnly?: boolean; autoLinkOnAdd?: boolean; autoSyncAfterScan?: boolean }) {
-    await api.trackSetOptions(opts).catch(() => {})
-    loadTrack()
-  }
 
   function toggleDevContinueRemove() {
     const v = !devContinueRemove
@@ -152,11 +113,6 @@ export function Settings() {
     api.version().then(setAbout).catch(() => {})
     api.languages().then(setLanguages).catch(() => {})
     api.localBackups().then(setBackups).catch(() => {})
-    loadTrack()
-    // Returning from the AniList OAuth tab? Re-check connection status on focus.
-    const onFocus = () => loadTrack()
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
   }, [])
 
   function refreshBackups() { api.localBackups().then(setBackups).catch(() => {}) }
@@ -819,65 +775,6 @@ export function Settings() {
           <div className="set-row-label">Discord notifications</div>
           <div className="set-hint">Send notifications (new chapters, downloads, source outages) to a Discord channel. Set up and test the webhook here.</div>
           <div className="set-actions"><button className="btn primary" onClick={() => nav('/webhooks')}>Open webhook options</button></div>
-        </div>
-      </section>
-
-      <section className="set-section">
-        <div className="set-section-h">Trackers</div>
-        <div className="set-card">
-          <div className="set-row-label">AniList</div>
-          {track?.connected ? (
-            <>
-              <div className="set-hint">Connected as <b>{track.username}</b>. Your read progress is pushed to AniList (one-way). Link each series from its page, then sync.</div>
-              <div className="set-actions">
-                <button className="btn primary" onClick={() => nav('/trackers')}>Match &amp; manage library →</button>
-                <button className="btn" disabled={syncing} onClick={syncAll}>{syncing ? 'Syncing…' : 'Sync all now'}</button>
-                <button className="btn" onClick={disconnectAniList}>Disconnect</button>
-                {syncMsg && <span className="set-msg">{syncMsg}</span>}
-              </div>
-              <button className="set-toggle" style={{ marginTop: 12 }} onClick={() => setTrackOpt({ autoLinkOnAdd: !track.autoLinkOnAdd })}>
-                <div>
-                  <div className="set-row-label">Auto-link on add</div>
-                  <div className="set-hint">When you add a series, automatically link it if the top AniList match is at least {track.autoLinkThreshold}% confident (never a novel). Others wait in the review queue.</div>
-                </div>
-                <span className={'switch' + (track.autoLinkOnAdd ? ' on' : '')}><span className="knob" /></span>
-              </button>
-              <button className="set-toggle" onClick={() => setTrackOpt({ autoSyncAfterScan: !track.autoSyncAfterScan })}>
-                <div>
-                  <div className="set-row-label">Auto-sync after update check</div>
-                  <div className="set-hint">Push progress for all linked series automatically whenever the library is scanned for updates.</div>
-                </div>
-                <span className={'switch' + (track.autoSyncAfterScan ? ' on' : '')}><span className="knob" /></span>
-              </button>
-              <button className="set-toggle" onClick={() => setTrackOpt({ progressOnly: !track.progressOnly })}>
-                <div>
-                  <div className="set-row-label">Sync progress only</div>
-                  <div className="set-hint">Push chapters read but never change the status (reading / completed / planning) on AniList.</div>
-                </div>
-                <span className={'switch' + (track.progressOnly ? ' on' : '')}><span className="knob" /></span>
-              </button>
-            </>
-          ) : (
-            <>
-              <div className="set-hint">
-                Push your read progress to AniList. One-time setup at <code>anilist.co → Settings → Developer → Create New Client</code>:
-                set the <b>Redirect URL</b> to exactly the value below (AniList shows you the token to copy — no callback needed), then paste the client ID here.
-              </div>
-              <div className="set-kv"><span>Redirect URL to register</span><code>https://anilist.co/api/v2/oauth/pin</code></div>
-              <div className="set-row-label" style={{ marginTop: 12 }}>AniList client ID</div>
-              <input className="set-input" value={trackClientId} onChange={(e) => setTrackClientId(e.target.value)} onBlur={saveClientId} placeholder="e.g. 12345" spellCheck={false} autoCapitalize="off" autoCorrect="off" />
-              <div className="set-actions">
-                <button className="btn" disabled={!trackClientId.trim()} onClick={connectAniList}>1 · Authorize on AniList →</button>
-              </div>
-              <div className="set-row-label" style={{ marginTop: 12 }}>2 · Paste the token AniList showed you</div>
-              <input className="set-input" value={tokenPaste} onChange={(e) => setTokenPaste(e.target.value)} placeholder="Paste access token" spellCheck={false} autoCapitalize="off" autoCorrect="off" />
-              <div className="set-actions">
-                <button className="btn primary" disabled={!tokenPaste.trim() || submittingToken} onClick={submitToken}>{submittingToken ? 'Connecting…' : 'Connect'}</button>
-                {syncMsg && <span className={'set-msg' + (syncMsg.startsWith('Connected') ? '' : ' err')}>{syncMsg}</span>}
-              </div>
-              <div className="set-hint" style={{ marginTop: 8 }}>Authorizing opens a tab; AniList shows a long access token — copy it and paste it above. It’s stored on the server only (owner-only file, never shown again) and is only ever sent to AniList.</div>
-            </>
-          )}
         </div>
       </section>
 
