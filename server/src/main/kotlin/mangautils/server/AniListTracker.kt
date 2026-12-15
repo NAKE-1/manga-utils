@@ -32,6 +32,20 @@ object AniListTracker {
     private const val UA = "manga-utils/1.0 (tracker-sync)"
     private val JSON_MEDIA = "application/json".toMediaType()
 
+    // AniList rate-limits (~90 req/min, lower when degraded). Pace every call to stay well under it so
+    // bulk matching doesn't get a wall of 429s. ~1.4 req/s.
+    private const val MIN_GAP_MS = 720L
+    @Volatile private var lastCallAt = 0L
+
+    @Synchronized private fun pace() {
+        val wait = MIN_GAP_MS - (System.currentTimeMillis() - lastCallAt)
+        if (wait > 0) runCatching { Thread.sleep(wait) }
+        lastCallAt = System.currentTimeMillis()
+    }
+
+    /** Thrown on HTTP 429 so callers can back off instead of treating it as a generic failure. */
+    class RateLimited(val retryAfterSec: Int) : RuntimeException("AniList rate limit (retry after ${retryAfterSec}s)")
+
     @Serializable data class SearchHit(
         val mediaId: Long,
         val title: String,
@@ -55,8 +69,10 @@ object AniListTracker {
             .header("User-Agent", UA).header("Accept", "application/json")
             .apply { if (token != null) header("Authorization", "Bearer $token") }
             .build()
+        pace()
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
+            if (resp.code == 429) throw RateLimited(resp.header("Retry-After")?.toIntOrNull() ?: 60)
             if (!resp.isSuccessful) {
                 // deliberately do NOT include the token or auth header in any thrown/logged text
                 throw RuntimeException("AniList HTTP ${resp.code}")

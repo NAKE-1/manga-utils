@@ -1902,7 +1902,10 @@ fun Application.module() {
             val entry = LibraryStore.find(id, url) ?: return@get call.respond(HttpStatusCode.NotFound, ErrorDto("not in library"))
             val localTitle = entry.title
             val hits = runCatching { withContext(Dispatchers.IO) { AniListTracker.search(localTitle) } }
-                .getOrElse { return@get call.respond(HttpStatusCode.BadGateway, ErrorDto(it.message ?: "search failed")) }
+                .getOrElse {
+                    val code = if (it is AniListTracker.RateLimited) HttpStatusCode.TooManyRequests else HttpStatusCode.BadGateway
+                    return@get call.respond(code, ErrorDto(it.message ?: "search failed"))
+                }
             var ranked = hits.map { h ->
                 val pct = Math.round(TitleMatch.best(localTitle, listOfNotNull(h.title, h.romaji)) * 100).toInt()
                 val tier = if (pct >= 88) "strong" else if (pct >= 70) "check" else "weak"

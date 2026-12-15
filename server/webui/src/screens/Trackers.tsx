@@ -51,19 +51,24 @@ export default function Trackers() {
     cancelAll.current = false
     const todo = unmatched
     setMatchAll({ scanned: 0, linked: 0, total: todo.length })
-    let scanned = 0, linked = 0
+    let scanned = 0, linked = 0, fails = 0
     for (const e of todo) {
       if (cancelAll.current) break
       try {
         const m = await api.trackMatch(e.sourceId, e.url)
+        fails = 0
         const top = m.candidates[0]
         if (top && top.tier === 'strong') {
           const r = await api.trackSetLink(e.sourceId, e.url, top.mediaId)
           if (r.ok) { await api.trackSync(e.sourceId, e.url).catch(() => {}); linked++ }
         }
-      } catch { /* skip */ }
+      } catch {
+        // Repeated failures = AniList rate limit; stop instead of hammering it.
+        if (++fails >= 4) { setMsg(`AniList rate-limited — stopped after ${linked} linked. Try again in a minute.`); break }
+      }
       scanned++
       setMatchAll({ scanned, linked, total: todo.length })
+      await new Promise((r) => setTimeout(r, 800)) // pace to respect AniList's rate limit
     }
     refreshLinks()
   }
