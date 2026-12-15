@@ -66,6 +66,8 @@ import mangautils.core.library.HistoryStore
 import mangautils.core.library.LibraryEntry
 import mangautils.core.library.LibraryService
 import mangautils.core.library.LibraryStore
+import mangautils.core.library.TrackStore
+import mangautils.core.library.TitleMatch
 import mangautils.core.library.MangaBookmarkStore
 import mangautils.core.library.PositionStore
 import mangautils.core.worker.WorkerNode
@@ -291,6 +293,43 @@ private data class LibraryDto(
 // Reading stats page.
 @Serializable private data class StatSeriesDto(val title: String, val count: Int, val sourceId: String = "", val mangaUrl: String = "", val thumbnailUrl: String? = null)
 @Serializable private data class BulkReadDto(val chapters: List<String> = emptyList())
+@Serializable private data class TrackStatusDto(val connected: Boolean, val username: String? = null, val clientId: String = "", val callbackPath: String = "/trackers/callback", val progressOnly: Boolean = false, val autoLinkOnAdd: Boolean = true, val autoLinkThreshold: Int = 90, val autoSyncAfterScan: Boolean = true)
+@Serializable private data class TrackTokenDto(val token: String = "")
+@Serializable private data class TrackClientDto(val clientId: String = "")
+@Serializable private data class TrackOptionsDto(val progressOnly: Boolean? = null, val autoLinkOnAdd: Boolean? = null, val autoLinkThreshold: Int? = null, val autoSyncAfterScan: Boolean? = null)
+@Serializable private data class TrackLinkReqDto(val mediaId: Long = 0)
+@Serializable private data class TrackLinkDto(val mediaId: Long? = null)
+@Serializable private data class TrackSyncDto(val push: Boolean, val progress: Int, val status: String, val reason: String, val error: String? = null)
+@Serializable private data class TrackMatchHitDto(val mediaId: Long, val title: String, val romaji: String? = null, val chapters: Int? = null, val score: Int? = null, val status: String? = null, val format: String? = null, val year: Int? = null, val description: String? = null, val cover: String? = null, val similarity: Int, val tier: String)
+@Serializable private data class TrackMatchDto(val localTitle: String, val currentMediaId: Long? = null, val candidates: List<TrackMatchHitDto>)
+@Serializable private data class TrackPreviewDto(val progress: Int, val status: String, val drift: Boolean)
+@Serializable private data class TrackSyncRowDto(val source: Long, val manga: String, val title: String, val push: Boolean, val progress: Int, val status: String, val reason: String, val error: String? = null)
+@Serializable private data class TrackSyncAllDto(val pushed: Int, val checked: Int, val rows: List<TrackSyncRowDto>)
+
+// AniList OAuth implicit-grant lands here with the token in the URL fragment (#access_token=...).
+// The fragment is never sent to the server, so this page extracts it client-side and posts it.
+private val ANILIST_CALLBACK_HTML = """
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AniList connected</title><style>
+body{font:16px system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#17160f;color:#ece7da}
+.box{max-width:360px;text-align:center;padding:28px}.ok{color:#64c08c}.err{color:#e08080}
+button{font:inherit;margin-top:16px;padding:9px 16px;border-radius:8px;border:1px solid #64c08c;background:#64c08c;color:#0a0a0a;cursor:pointer}
+</style></head><body><div class="box"><h2 id="h">Connecting AniList...</h2><p id="m"></p>
+<button id="c" style="display:none" onclick="window.close()">Close this tab</button></div>
+<script>
+(function(){
+  var h=location.hash.replace(/^#/,''),p=new URLSearchParams(h),t=p.get('access_token');
+  var H=document.getElementById('h'),M=document.getElementById('m'),C=document.getElementById('c');
+  function done(ok,msg){H.textContent=ok?'AniList connected':'Connection failed';H.className=ok?'ok':'err';M.textContent=msg;C.style.display='inline-block';
+    history.replaceState(null,'',location.pathname);} // strip token from the address bar
+  if(!t){done(false,'No token in the redirect. Try connecting again from Settings.');return;}
+  fetch('/api/track/auth/anilist',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:t})})
+    .then(function(r){return r.ok?r.json():r.text().then(function(x){throw new Error(x||r.status)})})
+    .then(function(d){done(true,'Linked as '+(d.username||'your account')+'. You can close this tab and return to Settings.');})
+    .catch(function(e){done(false,String(e.message||e));});
+})();
+</script></body></html>
+""".trimIndent()
 @Serializable private data class StatRecentDto(val title: String, val chapter: String, val readAt: Long, val sourceId: String, val mangaUrl: String, val thumbnailUrl: String? = null)
 @Serializable private data class StatsDto(
     val chaptersRead: Int,
@@ -352,6 +391,61 @@ private data class LibraryDto(
 
 private fun migFmt(n: Float) = if (n < 0) "—" else if (n == n.toInt().toFloat()) n.toInt().toString() else n.toString()
 private fun sourceDisplayName(id: Long) = runCatching { mangautils.core.source.SourceManager.loadSource(id)?.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: id.toString()
+
+/**
+ * Compute and (if warranted) push one series' progress to its linked tracker. Blocking OkHttp call,
+ * so invoke on Dispatchers.IO. Returns what happened; [TrackSyncDto.push]=false means a guard, a
+ * missing link/token, or a no-op stopped it (see reason).
+ */
+private fun syncSeries(sourceId: Long, mangaUrl: String): TrackSyncDto {
+    val link = TrackStore.linkOf(sourceId, mangaUrl) ?: return TrackSyncDto(false, 0, "", "not linked to a tracker")
+    val token = TrackStore.token(link.service) ?: return TrackSyncDto(false, 0, "", "tracker not connected")
+    val entry = LibraryStore.find(sourceId, mangaUrl) ?: return TrackSyncDto(false, 0, "", "not in library")
+    val known = entry.knownChapters
+    val readUrls = ReadStore.readUrls(sourceId, mangaUrl)
+    val maxKnown = known.maxOfOrNull { it.number }?.let { kotlin.math.floor(it).toInt() } ?: 0
+    val progress = TrackStore.progressFrom(known, readUrls)
+    val seriesComplete = entry.status == 2 /* SManga.COMPLETED */ && maxKnown > 0 && progress >= maxKnown
+    val progressOnly = TrackStore.config("progressOnly") == "1"
+    val plan = TrackStore.planPush(known, readUrls, link, seriesComplete, progressOnly)
+    if (!plan.push) return TrackSyncDto(false, plan.progress, plan.status, plan.reason)
+    return runCatching {
+        AniListTracker.push(link.mediaId, plan.progress, if (progressOnly) null else plan.status, token)
+        TrackStore.recordPushed(sourceId, mangaUrl, plan.progress, plan.status)
+        TrackSyncDto(true, plan.progress, plan.status, plan.reason)
+    }.getOrElse { TrackSyncDto(false, plan.progress, plan.status, plan.reason, error = it.message ?: "push failed") }
+}
+
+/** Push every linked series. Called after a library scan (H1) when the auto-sync-after-scan setting is on. */
+fun syncAllLinked() {
+    if (TrackStore.token("anilist") == null) return
+    if (TrackStore.config("autoSyncAfterScan") == "0") return // default on
+    TrackStore.allLinks().keys.forEach { key ->
+        val sid = key.substringBefore('|').toLongOrNull() ?: return@forEach
+        runCatching { syncSeries(sid, key.substringAfter('|')) }
+    }
+}
+
+/**
+ * On add-to-library (A3): if connected and the top AniList match clears the confidence threshold
+ * (default 90%, never a NOVEL), link it automatically and push. Blocking — run off the request thread.
+ */
+private fun tryAutoLinkOnAdd(sourceId: Long, mangaUrl: String) {
+    if (TrackStore.token("anilist") == null) return
+    if (TrackStore.config("autoLinkOnAdd") == "0") return // default on
+    if (TrackStore.linkOf(sourceId, mangaUrl) != null) return
+    val entry = LibraryStore.find(sourceId, mangaUrl) ?: return
+    val threshold = TrackStore.config("autoLinkThreshold")?.toIntOrNull() ?: 90
+    val hits = runCatching { AniListTracker.search(entry.title) }.getOrDefault(emptyList())
+    val best = hits.asSequence()
+        .filter { !it.format.equals("NOVEL", ignoreCase = true) }
+        .map { it to Math.round(TitleMatch.best(entry.title, listOfNotNull(it.title, it.romaji)) * 100).toInt() }
+        .maxByOrNull { it.second } ?: return
+    if (best.second >= threshold) {
+        TrackStore.link(sourceId, mangaUrl, "anilist", best.first.mediaId)
+        runCatching { syncSeries(sourceId, mangaUrl) }
+    }
+}
 
 // Live progress of a running library-update scan, for the "Check updates" percentage.
 @Volatile private var libUpdateDone = 0
@@ -1706,6 +1800,7 @@ fun Application.module() {
                         )
                         Notifier.onLibraryChecked(results, scheduled = false) // notify on manual checks too
                         UpdateScheduler.autoDownloadNew(results) // honor auto-download on manual checks too
+                        runCatching { syncAllLinked() } // push read progress to trackers after a scan (H1)
                         val titles = results.filter { it.newChapters.isNotEmpty() }
                             .sortedByDescending { it.newChapters.size }
                             .map { UpdatedTitleDto(it.entry.title, it.newChapters.size) }
@@ -1747,6 +1842,141 @@ fun Application.module() {
             val urls = runCatching { call.receive<BulkReadDto>().chapters }.getOrDefault(emptyList())
             if (urls.isNotEmpty()) withContext(Dispatchers.IO) { LibraryService.markChaptersSeen(id, manga, urls) }
             call.respond(HttpStatusCode.OK)
+        }
+
+        // ---- Tracker sync (AniList) ----
+        // Connection status. Never returns the token itself (write-only secret).
+        get("/api/track/status") {
+            val token = TrackStore.token("anilist")
+            val username = token?.let { withContext(Dispatchers.IO) { AniListTracker.verify(it) } }
+            call.respond(TrackStatusDto(
+                connected = token != null && username != null, username = username,
+                clientId = TrackStore.config("anilistClientId").orEmpty(),
+                progressOnly = TrackStore.config("progressOnly") == "1",
+                autoLinkOnAdd = TrackStore.config("autoLinkOnAdd") != "0",
+                autoLinkThreshold = TrackStore.config("autoLinkThreshold")?.toIntOrNull() ?: 90,
+                autoSyncAfterScan = TrackStore.config("autoSyncAfterScan") != "0",
+            ))
+        }
+        // Store the AniList OAuth client id (not secret) used to build the authorize URL.
+        post("/api/track/config") {
+            val body = runCatching { call.receive<TrackClientDto>() }.getOrNull() ?: return@post call.respond(HttpStatusCode.BadRequest)
+            TrackStore.setConfig("anilistClientId", body.clientId.trim())
+            call.respond(HttpStatusCode.OK)
+        }
+        // Tracker options: progress-only, auto-link-on-add + threshold, auto-sync-after-scan. Only the
+        // fields present in the body are changed.
+        post("/api/track/options") {
+            val body = runCatching { call.receive<TrackOptionsDto>() }.getOrNull() ?: return@post call.respond(HttpStatusCode.BadRequest)
+            body.progressOnly?.let { TrackStore.setConfig("progressOnly", if (it) "1" else "0") }
+            body.autoLinkOnAdd?.let { TrackStore.setConfig("autoLinkOnAdd", if (it) "1" else "0") }
+            body.autoLinkThreshold?.let { TrackStore.setConfig("autoLinkThreshold", it.coerceIn(50, 100).toString()) }
+            body.autoSyncAfterScan?.let { TrackStore.setConfig("autoSyncAfterScan", if (it) "1" else "0") }
+            call.respond(HttpStatusCode.OK)
+        }
+        // Store a freshly-authorized token (posted by the OAuth callback page). Verified before saving.
+        post("/api/track/auth/anilist") {
+            val body = runCatching { call.receive<TrackTokenDto>() }.getOrNull() ?: return@post call.respond(HttpStatusCode.BadRequest)
+            val tok = body.token.trim()
+            if (tok.isBlank()) return@post call.respond(HttpStatusCode.BadRequest)
+            val username = withContext(Dispatchers.IO) { AniListTracker.verify(tok) }
+                ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorDto("token rejected by AniList"))
+            TrackStore.setToken("anilist", tok)
+            call.respond(TrackStatusDto(connected = true, username = username))
+        }
+        post("/api/track/disconnect") {
+            TrackStore.clearToken("anilist")
+            call.respond(HttpStatusCode.OK)
+        }
+        // Public title search for the link picker.
+        get("/api/track/search") {
+            val q = call.queryParam("q")?.trim().orEmpty()
+            val hits = runCatching { withContext(Dispatchers.IO) { AniListTracker.search(q) } }
+                .getOrElse { return@get call.respond(HttpStatusCode.BadGateway, ErrorDto(it.message ?: "search failed")) }
+            call.respond(hits)
+        }
+        // Auto-match: search AniList by the series title and rank candidates by title similarity.
+        get("/api/track/match") {
+            val id = call.querySourceId() ?: return@get call.respond(HttpStatusCode.BadRequest)
+            val url = call.queryParam("manga") ?: return@get call.respond(HttpStatusCode.BadRequest)
+            val entry = LibraryStore.find(id, url) ?: return@get call.respond(HttpStatusCode.NotFound, ErrorDto("not in library"))
+            val localTitle = entry.title
+            val hits = runCatching { withContext(Dispatchers.IO) { AniListTracker.search(localTitle) } }
+                .getOrElse { return@get call.respond(HttpStatusCode.BadGateway, ErrorDto(it.message ?: "search failed")) }
+            val ranked = hits.map { h ->
+                val pct = Math.round(TitleMatch.best(localTitle, listOfNotNull(h.title, h.romaji)) * 100).toInt()
+                val tier = if (pct >= 88) "strong" else if (pct >= 70) "check" else "weak"
+                TrackMatchHitDto(h.mediaId, h.title, h.romaji, h.chapters, h.score, h.status, h.format, h.year, h.description, h.cover, pct, tier)
+            }.sortedByDescending { it.similarity }.take(5)
+            call.respond(TrackMatchDto(localTitle, TrackStore.linkOf(id, url)?.mediaId, ranked))
+        }
+        // All links at once ("sourceId|mangaUrl" -> mediaId), so the library screen can mark matched series.
+        get("/api/track/links") {
+            call.respond(TrackStore.allLinks().mapValues { it.value.mediaId })
+        }
+        // What a sync WOULD set for this series (computed from local reads only, no push, no link needed).
+        get("/api/track/preview") {
+            val id = call.querySourceId() ?: return@get call.respond(HttpStatusCode.BadRequest)
+            val url = call.queryParam("manga") ?: return@get call.respond(HttpStatusCode.BadRequest)
+            val entry = LibraryStore.find(id, url) ?: return@get call.respond(HttpStatusCode.NotFound, ErrorDto("not in library"))
+            val known = entry.knownChapters
+            val readUrls = ReadStore.readUrls(id, url)
+            val progress = TrackStore.progressFrom(known, readUrls)
+            val maxKnown = known.maxOfOrNull { it.number }?.let { kotlin.math.floor(it).toInt() } ?: 0
+            val hasReads = readUrls.isNotEmpty()
+            val drift = hasReads && progress == 0
+            val progressOnly = TrackStore.config("progressOnly") == "1"
+            val status = when {
+                progressOnly -> "(unchanged)"
+                !hasReads -> "PLANNING"
+                entry.status == 2 && maxKnown > 0 && progress >= maxKnown -> "COMPLETED"
+                else -> "CURRENT"
+            }
+            call.respond(TrackPreviewDto(progress, status, drift))
+        }
+        // Link / unlink / read a series' tracker entry.
+        get("/api/track/link") {
+            val id = call.querySourceId() ?: return@get call.respond(HttpStatusCode.BadRequest)
+            val url = call.queryParam("manga") ?: return@get call.respond(HttpStatusCode.BadRequest)
+            call.respond(TrackLinkDto(mediaId = TrackStore.linkOf(id, url)?.mediaId))
+        }
+        post("/api/track/link") {
+            val id = call.querySourceId() ?: return@post call.respond(HttpStatusCode.BadRequest)
+            val url = call.queryParam("manga") ?: return@post call.respond(HttpStatusCode.BadRequest)
+            val body = runCatching { call.receive<TrackLinkReqDto>() }.getOrNull() ?: return@post call.respond(HttpStatusCode.BadRequest)
+            if (body.mediaId <= 0) return@post call.respond(HttpStatusCode.BadRequest)
+            TrackStore.link(id, url, "anilist", body.mediaId)
+            call.respond(HttpStatusCode.OK)
+        }
+        delete("/api/track/link") {
+            val id = call.querySourceId() ?: return@delete call.respond(HttpStatusCode.BadRequest)
+            val url = call.queryParam("manga") ?: return@delete call.respond(HttpStatusCode.BadRequest)
+            TrackStore.unlink(id, url)
+            call.respond(HttpStatusCode.OK)
+        }
+        // Push one series now.
+        post("/api/track/sync") {
+            val id = call.querySourceId() ?: return@post call.respond(HttpStatusCode.BadRequest)
+            val url = call.queryParam("manga") ?: return@post call.respond(HttpStatusCode.BadRequest)
+            call.respond(withContext(Dispatchers.IO) { syncSeries(id, url) })
+        }
+        // Push every linked series whose progress changed. Returns per-series rows so the UI can show
+        // a "needs attention" list (drift / errors).
+        post("/api/track/sync-all") {
+            val rows = withContext(Dispatchers.IO) {
+                TrackStore.allLinks().keys.mapNotNull { key ->
+                    val sid = key.substringBefore('|').toLongOrNull() ?: return@mapNotNull null
+                    val murl = key.substringAfter('|')
+                    val r = syncSeries(sid, murl)
+                    TrackSyncRowDto(sid, murl, LibraryStore.find(sid, murl)?.title ?: murl, r.push, r.progress, r.status, r.reason, r.error)
+                }
+            }
+            call.respond(TrackSyncAllDto(rows.count { it.push }, rows.size, rows))
+        }
+        // OAuth2 implicit-grant callback. AniList returns the token in the URL FRAGMENT, which never
+        // reaches the server, so this page reads it client-side and posts it to the API.
+        get("/trackers/callback") {
+            call.respondText(ANILIST_CALLBACK_HTML, ContentType.Text.Html)
         }
 
         // ---- Per-manga state for the detail page (in-library + read + bookmarked) ----
@@ -1798,6 +2028,7 @@ fun Application.module() {
                     true
                 }.getOrDefault(false)
             }
+            if (ok) Thread { runCatching { tryAutoLinkOnAdd(id, url) } }.apply { isDaemon = true; name = "track-autolink" }.start()
             call.respond(if (ok) HttpStatusCode.OK else HttpStatusCode.BadGateway)
         }
 

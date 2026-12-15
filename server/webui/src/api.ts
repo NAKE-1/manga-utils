@@ -163,6 +163,16 @@ export interface SolverTest {
   ok: boolean; results: number; ms: number; error?: string | null
 }
 
+/** AniList connection status. The token itself is never returned by the API. */
+export interface TrackStatus { connected: boolean; username?: string | null; clientId: string; callbackPath: string; progressOnly: boolean; autoLinkOnAdd: boolean; autoLinkThreshold: number; autoSyncAfterScan: boolean }
+export interface TrackHit { mediaId: number; title: string; romaji?: string | null; chapters?: number | null; score?: number | null; status?: string | null; format?: string | null; year?: number | null; description?: string | null; cover?: string | null }
+export interface TrackMatchHit { mediaId: number; title: string; romaji?: string | null; chapters?: number | null; score?: number | null; status?: string | null; format?: string | null; year?: number | null; description?: string | null; cover?: string | null; similarity: number; tier: 'strong' | 'check' | 'weak' }
+export interface TrackMatch { localTitle: string; currentMediaId?: number | null; candidates: TrackMatchHit[] }
+export interface TrackPreview { progress: number; status: string; drift: boolean }
+export interface TrackSyncResult { push: boolean; progress: number; status: string; reason: string; error?: string | null }
+export interface TrackSyncRow { source: number; manga: string; title: string; push: boolean; progress: number; status: string; reason: string; error?: string | null }
+export interface TrackSyncAll { pushed: number; checked: number; rows: TrackSyncRow[] }
+
 export const api = {
   sources: () => getJson<Source[]>('/api/sources'),
   sourcePrefs: (id: string) => getJson<SourcePref[]>(`/api/sources/${id}/preferences`),
@@ -329,6 +339,26 @@ export const api = {
     fetch(`/api/history?source=${id}&manga=${encodeURIComponent(manga)}`, { method: 'DELETE' }),
   clearHistory: () => fetch('/api/history/clear', { method: 'POST' }),
   clearNewChapters: () => fetch('/api/library/clear-new', { method: 'POST' }).then((r) => r.json() as Promise<{ count: number }>),
+
+  // Tracker sync (AniList)
+  trackStatus: () => getJson<TrackStatus>('/api/track/status'),
+  trackSetClientId: (clientId: string) =>
+    fetch('/api/track/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clientId }) }),
+  trackDisconnect: () => fetch('/api/track/disconnect', { method: 'POST' }),
+  trackSetOptions: (opts: { progressOnly?: boolean; autoLinkOnAdd?: boolean; autoLinkThreshold?: number; autoSyncAfterScan?: boolean }) =>
+    fetch('/api/track/options', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(opts) }),
+  trackSearch: (q: string) => getJson<TrackHit[]>(`/api/track/search?q=${encodeURIComponent(q)}`, 1, 20000),
+  trackMatch: (id: string, manga: string) => getJson<TrackMatch>(`/api/track/match?source=${id}&manga=${encodeURIComponent(manga)}`, 1, 20000),
+  trackPreview: (id: string, manga: string) => getJson<TrackPreview>(`/api/track/preview?source=${id}&manga=${encodeURIComponent(manga)}`),
+  trackLinks: () => getJson<Record<string, number>>('/api/track/links'),
+  trackLink: (id: string, manga: string) => getJson<{ mediaId: number | null }>(`/api/track/link?source=${id}&manga=${encodeURIComponent(manga)}`),
+  trackSetLink: (id: string, manga: string, mediaId: number) =>
+    fetch(`/api/track/link?source=${id}&manga=${encodeURIComponent(manga)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mediaId }) }),
+  trackUnlink: (id: string, manga: string) =>
+    fetch(`/api/track/link?source=${id}&manga=${encodeURIComponent(manga)}`, { method: 'DELETE' }),
+  trackSync: (id: string, manga: string) =>
+    fetch(`/api/track/sync?source=${id}&manga=${encodeURIComponent(manga)}`, { method: 'POST' }).then((r) => r.json() as Promise<TrackSyncResult>),
+  trackSyncAll: () => fetch('/api/track/sync-all', { method: 'POST' }).then((r) => r.json() as Promise<TrackSyncAll>),
 
   // Extensions + repositories
   extensions: () => getJson<ExtInstalled[]>('/api/extensions'),

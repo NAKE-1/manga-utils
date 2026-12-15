@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, coverUrl, pageUrl, mediaType, STATUS_LABELS, Detail as DetailT, MangaState, Source, isRedundantPart } from '../api'
+import { TrackMatchModal } from '../components/TrackMatchModal'
 import { clearPositions } from './Reader'
 import { IconArrowLeft, IconBookmarkSm, IconClock, IconBook, IconPen, IconCalendar, IconBookOpen, IconSort, IconDownload, IconDots, IconJetBrains, IconLock } from '../components/icons'
 import { ProgressRing } from '../components/ProgressRing'
@@ -115,6 +116,7 @@ export function Detail() {
   const [source, setSource] = useState<Source | null>(null)
   const [srcKnown, setSrcKnown] = useState<boolean | null>(null) // is this source installed? null = still loading
   const [titleOpen, setTitleOpen] = useState(false) // very long (untranslated) titles clamp to a few lines; tap to expand
+  const [trackOpen, setTrackOpen] = useState(false)
   const [dlMsg, setDlMsg] = useState('')
   const [dlProg, setDlProg] = useState<Record<string, { done: number; total: number; state: string }>>({})
   const [selecting, setSelecting] = useState(false)
@@ -482,12 +484,24 @@ export function Detail() {
             <button onClick={() => { bulkSetRead(data.chapters.map((c) => c.url), false); setMenuOpen(false) }}>Mark all unread</button>
             {state.inLibrary && <>
               <div className="ch-menu-sep" />
+              <button onClick={() => { setMenuOpen(false); setTrackOpen(true) }}>Track on AniList</button>
               <button className="ch-menu-mig" onClick={() => { setMenuOpen(false); migrate() }}>Migrate to another source</button>
             </>}
           </div>
         </div>
       )}
       {dlMsg && <div className="dl-toast">{dlMsg}</div>}
+      {trackOpen && data && (
+        <TrackMatchModal
+          sourceId={sourceId}
+          mangaUrl={url}
+          localTitle={data.manga.title}
+          localThumb={data.manga.thumbnailUrl}
+          localHave={data.chapters.length}
+          localRead={readSet.size}
+          onClose={() => setTrackOpen(false)}
+        />
+      )}
 
       <div className="chapters">
         {groups.map((g, i) =>

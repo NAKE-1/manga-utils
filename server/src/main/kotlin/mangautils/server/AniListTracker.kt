@@ -1,0 +1,132 @@
+package mangautils.server
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.slf4j.LoggerFactory
+import java.util.concurrent.TimeUnit
+
+/**
+ * AniList (https://anilist.co) tracker client over their single GraphQL endpoint.
+ *
+ * Auth is OAuth2 implicit grant: the user authorizes once in a browser and we get one bearer token
+ * valid ~1 year, no client secret and no refresh. Search is public (no token). The token is only
+ * ever read from [TrackStore]; it is never logged or echoed back over the API.
+ */
+object AniListTracker {
+    private val log = LoggerFactory.getLogger(javaClass)
+    private val json = Json { ignoreUnknownKeys = true }
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+
+    private const val ENDPOINT = "https://graphql.anilist.co"
+    private const val UA = "manga-utils/1.0 (tracker-sync)"
+    private val JSON_MEDIA = "application/json".toMediaType()
+
+    @Serializable data class SearchHit(
+        val mediaId: Long,
+        val title: String,
+        val romaji: String? = null,
+        val chapters: Int? = null,
+        val score: Int? = null,
+        val status: String? = null,
+        val format: String? = null,
+        val year: Int? = null,
+        val description: String? = null,
+        val cover: String? = null,
+    )
+
+    /** Raw GraphQL call. [token] null for public queries. Returns the `data` object or throws with a readable message. */
+    private fun gql(query: String, variables: JsonObject, token: String?): JsonObject {
+        val body = buildJsonObject {
+            put("query", query)
+            put("variables", variables)
+        }.toString().toRequestBody(JSON_MEDIA)
+        val req = Request.Builder().url(ENDPOINT).post(body)
+            .header("User-Agent", UA).header("Accept", "application/json")
+            .apply { if (token != null) header("Authorization", "Bearer $token") }
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                // deliberately do NOT include the token or auth header in any thrown/logged text
+                throw RuntimeException("AniList HTTP ${resp.code}")
+            }
+            val root = json.parseToJsonElement(text).jsonObject
+            root["errors"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonPrimitive?.content
+                ?.let { throw RuntimeException("AniList: $it") }
+            return root["data"]!!.jsonObject
+        }
+    }
+
+    /** Public title search for the link picker. */
+    fun search(q: String): List<SearchHit> {
+        if (q.isBlank()) return emptyList()
+        val query = """
+            query (${'$'}q: String) {
+              Page(perPage: 10) {
+                media(search: ${'$'}q, type: MANGA, sort: SEARCH_MATCH) {
+                  id title { romaji english } chapters averageScore status format
+                  startDate { year } description(asHtml: false) coverImage { medium }
+                }
+              }
+            }
+        """.trimIndent()
+        val data = gql(query, buildJsonObject { put("q", q) }, null)
+        return data["Page"]!!.jsonObject["media"]!!.jsonArray.map { it.jsonObject }.map { m ->
+            val t = m["title"]!!.jsonObject
+            val romaji = t["romaji"]?.jsonPrimitive?.contentOrNull()
+            SearchHit(
+                mediaId = m["id"]!!.jsonPrimitive.content.toLong(),
+                title = (t["english"]?.jsonPrimitive?.contentOrNull() ?: romaji ?: "Untitled"),
+                romaji = romaji,
+                chapters = m["chapters"]?.jsonPrimitive?.contentOrNull()?.toIntOrNull(),
+                score = m["averageScore"]?.jsonPrimitive?.contentOrNull()?.toIntOrNull(),
+                status = m["status"]?.jsonPrimitive?.contentOrNull(),
+                format = m["format"]?.jsonPrimitive?.contentOrNull(),
+                year = m["startDate"]?.jsonObject?.get("year")?.jsonPrimitive?.contentOrNull()?.toIntOrNull(),
+                description = m["description"]?.jsonPrimitive?.contentOrNull()?.take(400),
+                cover = m["coverImage"]?.jsonObject?.get("medium")?.jsonPrimitive?.contentOrNull(),
+            )
+        }
+    }
+
+    /** Verify a token and return the AniList username (for a "Connected as X" status), or null if invalid. */
+    fun verify(token: String): String? = runCatching {
+        gql("query { Viewer { id name } }", buildJsonObject {}, token)["Viewer"]?.jsonObject
+            ?.get("name")?.jsonPrimitive?.contentOrNull()
+    }.getOrNull()
+
+    /**
+     * Push progress (and status, unless [status] is null for the "progress only" setting) for one entry.
+     * Throws on failure so the caller can report it.
+     */
+    fun push(mediaId: Long, progress: Int, status: String?, token: String) {
+        val mutation = if (status == null) """
+            mutation (${'$'}mediaId: Int, ${'$'}progress: Int) {
+              SaveMediaListEntry(mediaId: ${'$'}mediaId, progress: ${'$'}progress) { id progress }
+            }
+        """.trimIndent() else """
+            mutation (${'$'}mediaId: Int, ${'$'}progress: Int, ${'$'}status: MediaListStatus) {
+              SaveMediaListEntry(mediaId: ${'$'}mediaId, progress: ${'$'}progress, status: ${'$'}status) { id progress status }
+            }
+        """.trimIndent()
+        gql(mutation, buildJsonObject {
+            put("mediaId", mediaId.toInt())
+            put("progress", progress)
+            if (status != null) put("status", status)
+        }, token)
+    }
+}
+
+private fun kotlinx.serialization.json.JsonPrimitive.contentOrNull(): String? =
+    if (this is kotlinx.serialization.json.JsonNull) null else content
