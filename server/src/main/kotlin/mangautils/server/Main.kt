@@ -353,6 +353,19 @@ private data class LibraryDto(
 private fun migFmt(n: Float) = if (n < 0) "—" else if (n == n.toInt().toFloat()) n.toInt().toString() else n.toString()
 private fun sourceDisplayName(id: Long) = runCatching { mangautils.core.source.SourceManager.loadSource(id)?.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: id.toString()
 
+/**
+ * atsu.moe moved its web routes: a series is now /manga/<id> and a chapter /read/<manga>/<chapter>, but
+ * the sideloaded Atsumaru extension still builds the old bare /<id> (and /<manga>/<chapter>) paths, which
+ * the site's SPA renders as "page not found" in the WebView (the data API is unaffected). Rewrite those
+ * bare paths to the current scheme. No-op for any other host or an already-correct /manga//read URL.
+ */
+private fun fixAtsuWebUrl(u: String): String {
+    val m = Regex("^(https?://[^/]*atsu\\.moe)/(?!read/|manga/)(.+)$").find(u) ?: return u
+    val base = m.groupValues[1]
+    val rest = m.groupValues[2]
+    return base + (if (rest.contains("/")) "/read/" else "/manga/") + rest
+}
+
 // Live progress of a running library-update scan, for the "Check updates" percentage.
 @Volatile private var libUpdateDone = 0
 @Volatile private var libUpdateTotal = 0
@@ -2414,7 +2427,7 @@ fun Application.module() {
             val path = call.request.queryParameters["path"]?.trim()
             val http0 = call.request.queryParameters["source"]?.toLongOrNull()
                 ?.let { mangautils.core.source.SourceManager.loadSource(it) as? eu.kanade.tachiyomi.source.online.HttpSource }
-            val url = call.request.queryParameters["url"]?.trim()?.takeIf { it.startsWith("http") }
+            val url0 = call.request.queryParameters["url"]?.trim()?.takeIf { it.startsWith("http") }
                 ?: http0?.let { src ->
                     if (path.isNullOrBlank()) src.baseUrl
                     // Resolve the chapter's real web page via the source itself (Suwayomi's approach): API-id
@@ -2427,6 +2440,7 @@ fun Application.module() {
                         ?: (src.baseUrl.trimEnd('/') + "/" + path.trimStart('/'))
                 }
                 ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorDto("a http(s) url or valid source id is required"))
+            val url = fixAtsuWebUrl(url0)
             // Chrome sidecar engine: proxy to the out-of-process browser. It returns {status: ready|starting
             // |failed}; map to the same DTO the client already handles (its w/h are the fixed 440x780).
             if (useChromeEngine()) {
