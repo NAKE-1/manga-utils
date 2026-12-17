@@ -517,6 +517,11 @@ def mf_get():
         return jsonify(ok=False, error="path must start with /"), 400
     _touch()
     if _driver is None:
+        # Chrome was reaped (idle) or never started. A fresh launch opens on chrome://newtab, so clear the
+        # nav state — otherwise the stale _mf_navigated/_current_url make us skip re-navigating and run the
+        # signer on a blank newtab forever ("polyfill chunk not loaded yet").
+        _mf_navigated = False
+        _current_url = ""
         if _warm_error:
             return jsonify(ok=False, error="browser warm failed: " + _warm_error), 503
         _start_warm()
