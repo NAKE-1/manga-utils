@@ -2187,8 +2187,17 @@ fun Application.module() {
                     val groups = e.knownChapters.groupBy { c -> if (c.number > 0) "n${c.number}" else "t${c.name.trim().lowercase()}" }
                     val total = groups.size
                     val downloaded = groups.count { (_, vs) -> vs.any { it.url in have || it.number in haveNums } }
+                    // "missing" must mirror what mass/start would actually queue: a chapter the source can't
+                    // serve (unavailable) or that's still locked (future date OR a 🔒 marker) is not missing.
+                    val unavailable = runCatching { UnavailableChapters.urls() }.getOrDefault(emptySet())
+                    val now = System.currentTimeMillis()
+                    val missing = groups
+                        .filterNot { (_, vs) -> vs.any { it.url in have || it.number in haveNums } }
+                        .filterNot { (_, vs) -> vs.all { it.url in unavailable } }
+                        .filterNot { (_, vs) -> vs.all { mangautils.core.util.ChapterLock.isLocked(it.name, it.dateUpload, now) } }
+                        .size
                     val src = runCatching { SourceManager.loadSource(e.sourceId)?.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: e.sourceId.toString()
-                    MassPlanItemDto(e.sourceId.toString(), e.mangaUrl, e.title, src, total, downloaded, total - downloaded)
+                    MassPlanItemDto(e.sourceId.toString(), e.mangaUrl, e.title, src, total, downloaded, missing)
                 }.sortedWith(compareByDescending<MassPlanItemDto> { it.missing }.thenBy { it.title.lowercase() })
                 MassPlanDto(items, items.sumOf { it.missing }, items.count { it.missing > 0 })
             }
@@ -2214,7 +2223,7 @@ fun Application.module() {
                     val missing = groups
                         .filterNot { (_, vs) -> vs.any { it.url in have || it.number in haveNums } }
                         .filterNot { (_, vs) -> vs.all { it.url in unavailable } }
-                        .filterNot { (_, vs) -> vs.all { it.dateUpload > now } }
+                        .filterNot { (_, vs) -> vs.all { mangautils.core.util.ChapterLock.isLocked(it.name, it.dateUpload, now) } }
                         .map { (_, vs) -> vs.first() }
                         .map { DownloadQueue.Chapter(it.url, it.name) }
                     if (missing.isNotEmpty()) { DownloadQueue.enqueue(e.sourceId, e.mangaUrl, e.title, missing); n += missing.size }

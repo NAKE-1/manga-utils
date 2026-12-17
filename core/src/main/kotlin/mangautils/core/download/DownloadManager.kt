@@ -280,6 +280,7 @@ class DownloadManager(
                     FolderWriter.write(dest, images, comicInfo(title, details, chapter, images.size))
                 }
                 DownloadStore.invalidate() // a chapter just landed on disk — refresh the manager's cached list
+                ChapterIdentity.invalidate(title) // and the version/badge cache, so scan-versions + the "downloaded" flags see it at once (not re-queue it as still-missing)
 
                 job.attempts.add(
                     JobAttempt(

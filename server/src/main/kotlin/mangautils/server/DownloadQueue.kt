@@ -698,7 +698,7 @@ object DownloadQueue {
     }
 
     private fun isPermanent(message: String): Boolean =
-        message.contains("404") || message.contains("No chapters matched")
+        message.contains("404") || message.contains("No chapters matched") || message.contains("returned 0 pages")
 
     /** URLs of chapters that failed permanently (404/delisted) — the ones auto-retry must skip. Name-keyed
      *  like explainFailure, since attempts carry the chapter name, not its URL. */
@@ -766,6 +766,7 @@ object DownloadQueue {
             message.contains("timed out", ignoreCase = true) || message.contains("timeout", ignoreCase = true) ->
                 "the source timed out - worth retrying"
             message.contains("No chapters matched") -> "the chapter is no longer listed on the source"
+            message.contains("returned 0 pages") -> "the source lists this chapter but serves no images - it's been pulled, so retrying won't help"
             message.isBlank() -> "download failed for an unknown reason"
             else -> message
         }
