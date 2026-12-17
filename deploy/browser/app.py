@@ -445,6 +445,9 @@ MF_HOST = "mangafire.to"
 MF_RECIPE_JS = r"""
 (async () => {
   const PATH = __PATH__;
+  // Guard: never run the signer on the wrong page (newtab, a Cloudflare interstitial, a navigated-away
+  // interactive session). Throwing here lets the endpoint force a re-navigation instead of spinning.
+  if (!/(^|\.)mangafire\./i.test(location.hostname)) throw new Error('mf: off-site ' + location.hostname);
   try { performance.setResourceTimingBufferSize(5000); } catch (e) {}
   // Find the rotating polyfill-<hash>.js chunk URL. Cache it in localStorage so it survives the page reloads
   // MangaFire triggers under load (its anti-bot re-challenge wipes window.__mfGet AND the resource-timing
@@ -503,6 +506,7 @@ MF_RECIPE_JS = r"""
 """
 
 _mf_navigated = False
+_mf_fails = 0  # consecutive sign failures; a run of them forces a fresh re-navigation (self-heal)
 
 
 @app.get("/mf/get")
@@ -511,7 +515,7 @@ def mf_get():
     """Sign+fetch+decrypt a MangaFire /api/v2 path through the real browser and return the decoded JSON body.
     202/503 = not ready yet (browser warming / CF+app not loaded) → caller should retry. 200 body = raw JSON.
     Concurrency: no driver lock (CDP evaluates are independent, by id), so parallel scans sign in parallel."""
-    global _current_url, _nav_gen, _frame_cache, _mf_navigated
+    global _current_url, _nav_gen, _frame_cache, _mf_navigated, _mf_fails
     path = request.args.get("path") or (request.get_json(silent=True) or {}).get("path") or ""
     if not path.startswith("/"):
         return jsonify(ok=False, error="path must start with /"), 400
@@ -543,10 +547,25 @@ def mf_get():
         out = _eval_async(expr, timeout=35)
     except Exception as e:
         msg = str(e)
-        print(f"browser: mf/get {path} → {msg[:200]}", flush=True)
-        # "not loaded yet" / import failures = page/CF not ready → retryable; anything else = real error.
-        retry = any(s in msg for s in ("not loaded", "polyfill", "exports missing", "import"))
+        _mf_fails += 1
+        print(f"browser: mf/get {path} → {msg[:160]} (consecutive fail #{_mf_fails})", flush=True)
+        # Self-heal: if signing keeps failing (stuck on newtab / a CF interstitial / a wrong page / the app
+        # chunk vanished), force a fresh navigation to mangafire.to so the next calls reload the app + signer.
+        if _mf_fails >= 3:
+            _mf_fails = 0
+            try:
+                _cdp("Page.navigate", {"url": f"https://{MF_HOST}/"})
+                _current_url = f"https://{MF_HOST}/"
+                _nav_gen += 1
+                _frame_cache = None
+                _mf_navigated = True
+                print(f"browser: mf — forced re-navigation to {MF_HOST} after repeated sign failures", flush=True)
+            except Exception:
+                pass
+        # "not loaded yet" / import / off-site = page/CF not ready → retryable; anything else = a real error.
+        retry = any(s in msg for s in ("not loaded", "polyfill", "exports missing", "import", "off-site"))
         return jsonify(ok=False, error=msg[:300], retry=retry), (503 if retry else 502)
+    _mf_fails = 0
     if not out:
         return jsonify(ok=False, error="empty result"), 502
     return app.response_class(out, mimetype="application/json")
