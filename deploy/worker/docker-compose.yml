@@ -55,10 +55,12 @@ services:
       - TZ=America/New_York
       - MU_FLARESOLVERR_URL=http://flaresolverr:8191   # its OWN flaresolverr -> its OWN cf_clearance
       - MU_SOLVER_URL=http://solver:8000               # its OWN solver (MangaFire in-page fetch)
+      - MU_BROWSER_SIDECAR_URL=http://browser:9000     # its OWN browser sidecar -> signs+decrypts MangaFire /api/v2 locally
       - MU_JCEF_POOL=3
     depends_on:
       - flaresolverr
       - solver
+      - browser
     restart: unless-stopped
     # The image's built-in HEALTHCHECK probes $MANGA_WEB_PORT (8080 default). This node serves on 8790,
     # so pin the check to 8790 here too. Without it the check hits 8080, reports unhealthy, and autoheal
@@ -84,6 +86,17 @@ services:
       context: ../solver
     container_name: solver-worker
     shm_size: "2gb"
+    restart: unless-stopped
+
+  # Headed-Chrome browser sidecar: signs+decrypts MangaFire's /api/v2 (vrf + encrypted body) on the
+  # real mangafire.to origin. The worker runs its OWN so signing is local (its egress, in parallel) — no
+  # delegation to main. Build it on THIS box:  docker build -t manga-browser:local ../browser
+  browser:
+    image: manga-browser:local
+    build:
+      context: ../browser
+    container_name: browser-worker
+    shm_size: "1gb"
     restart: unless-stopped
 
   autoheal:

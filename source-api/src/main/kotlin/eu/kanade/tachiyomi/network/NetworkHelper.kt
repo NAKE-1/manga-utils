@@ -106,6 +106,10 @@ class NetworkHelper(
                     // Compatibility shim (no-op): some extensions (Asura/Arena/MangaThemesia-based) assert a
                     // CloudflareInterceptor is present in the default client and error() otherwise. Real CF
                     // handling is FlareSolverr's job above; this only satisfies their presence check.
+                    // FIRST app interceptor: MangaFire's /api/v2 needs a VM-signed vrf + returns an encrypted
+                    // body, neither doable in OkHttp — short-circuit those GETs to the browser sidecar (real
+                    // Chrome) which signs+decrypts. No-op (falls through) when the sidecar isn't configured.
+                    .addInterceptor(eu.kanade.tachiyomi.network.interceptor.MangaFireApiInterceptor())
                     .addInterceptor(CloudflareInterceptor())
                     .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
                     // NOTE: IgnoreGzip + Brotli are intentionally NOT added. MangaThemesia/Keiyoushi

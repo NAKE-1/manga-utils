@@ -422,6 +422,103 @@ def _eval_js(expr):
     return ((r or {}).get("result") or {}).get("value")
 
 
+def _eval_async(expr, timeout=35):
+    """Runtime.evaluate for an async expression: awaits the returned Promise and surfaces page-side throws."""
+    r = _cdp("Runtime.evaluate",
+             {"expression": expr, "awaitPromise": True, "returnByValue": True},
+             want_reply=True, timeout=timeout)
+    if r is None:
+        raise RuntimeError("no eval result")
+    exc = r.get("exceptionDetails")
+    if exc:
+        ex = exc.get("exception") or {}
+        raise RuntimeError(ex.get("description") or ex.get("value") or exc.get("text") or "eval error")
+    return ((r or {}).get("result") or {}).get("value")
+
+
+# MangaFire /api/v2 signer+decoder, run IN the loaded mangafire.to page (so it passes the VM's _CheckDomain
+# and can import the obfuscated signer/decoder chunk). Builds the site's own axios client once (cached on
+# window.__mfGet): request interceptor = mod.a (vrf signer), response interceptor = mod.r (decryptor). Returns
+# the DECODED response `.data` as a JSON string. The polyfill chunk hash rotates per site deploy, so we
+# discover its URL at runtime from the resource timing entries instead of hardcoding it.
+MF_HOST = "mangafire.to"
+MF_RECIPE_JS = r"""
+(async () => {
+  const PATH = __PATH__;
+  if (!window.__mfGet) {
+    const url = performance.getEntriesByType('resource').map(e => e.name).find(n => /\/polyfill-\w+\.js/.test(n));
+    if (!url) throw new Error('mf: polyfill chunk not loaded yet');
+    const mod = await import(url);
+    if (!mod || !mod.c || !mod.a || !mod.r) throw new Error('mf: polyfill exports missing');
+    const de = mod.c.create({ baseURL: '/api/v2', withCredentials: true, headers: { Accept: 'application/json' } });
+    de.interceptors.request.use(e => mod.a(e, () => de.getUri(e)));   // vrf signer
+    de.interceptors.response.use(e => mod.r(e));                      // response decryptor
+    // Pass the query as a params OBJECT (not a raw string) so axios serializes it exactly as the site does —
+    // the signer canonicalizes that form, so values like sort=views_30d:desc validate (a raw ":" string 422s).
+    window.__mfGet = async (full) => {
+      const qi = full.indexOf('?');
+      const path = qi < 0 ? full : full.slice(0, qi);
+      const params = {};
+      if (qi >= 0) for (const pair of full.slice(qi + 1).split('&')) {
+        if (!pair) continue;
+        const eq = pair.indexOf('=');
+        const k = decodeURIComponent((eq < 0 ? pair : pair.slice(0, eq)).replace(/\+/g, ' '));
+        const v = eq < 0 ? '' : decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, ' '));
+        if (k.endsWith('[]')) { const kk = k.slice(0, -2); (params[kk] = params[kk] || []).push(v); }
+        else params[k] = v;
+      }
+      return JSON.stringify((await de.get(path, { params })).data);
+    };
+  }
+  return await window.__mfGet(PATH);
+})()
+"""
+
+_mf_navigated = False
+
+
+@app.get("/mf/get")
+@app.post("/mf/get")
+def mf_get():
+    """Sign+fetch+decrypt a MangaFire /api/v2 path through the real browser and return the decoded JSON body.
+    202/503 = not ready yet (browser warming / CF+app not loaded) → caller should retry. 200 body = raw JSON.
+    Concurrency: no driver lock (CDP evaluates are independent, by id), so parallel scans sign in parallel."""
+    global _current_url, _nav_gen, _frame_cache, _mf_navigated
+    path = request.args.get("path") or (request.get_json(silent=True) or {}).get("path") or ""
+    if not path.startswith("/"):
+        return jsonify(ok=False, error="path must start with /"), 400
+    _touch()
+    if _driver is None:
+        if _warm_error:
+            return jsonify(ok=False, error="browser warm failed: " + _warm_error), 503
+        _start_warm()
+        return jsonify(ok=False, status="starting"), 202
+    # Keep the tab parked on mangafire.to so main.js + the signer/decoder chunks stay loaded and CF stays clear.
+    if MF_HOST not in (_current_url or "") or not _mf_navigated:
+        try:
+            _cdp("Page.navigate", {"url": f"https://{MF_HOST}/"})
+            _current_url = f"https://{MF_HOST}/"
+            _nav_gen += 1
+            _frame_cache = None
+            _mf_navigated = True
+            print(f"browser: mf — parked on {MF_HOST} for signing", flush=True)
+        except Exception as e:
+            return jsonify(ok=False, status="navigating", error=str(e)[:200]), 202
+        return jsonify(ok=False, status="warming"), 202  # let CF + main.js load, then retry
+    expr = MF_RECIPE_JS.replace("__PATH__", json.dumps(path))
+    try:
+        out = _eval_async(expr, timeout=35)
+    except Exception as e:
+        msg = str(e)
+        print(f"browser: mf/get {path} → {msg[:200]}", flush=True)
+        # "not loaded yet" / import failures = page/CF not ready → retryable; anything else = real error.
+        retry = any(s in msg for s in ("not loaded", "polyfill", "exports missing", "import"))
+        return jsonify(ok=False, error=msg[:300], retry=retry), (503 if retry else 502)
+    if not out:
+        return jsonify(ok=False, error="empty result"), 502
+    return app.response_class(out, mimetype="application/json")
+
+
 def _cdp_click(x, y):
     for t in ("mousePressed", "mouseReleased"):
         _cdp("Input.dispatchMouseEvent", {"type": t, "x": int(x), "y": int(y), "button": "left", "clickCount": 1})
