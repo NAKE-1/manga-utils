@@ -445,17 +445,37 @@ MF_HOST = "mangafire.to"
 MF_RECIPE_JS = r"""
 (async () => {
   const PATH = __PATH__;
-  if (!window.__mfGet) {
-    const url = performance.getEntriesByType('resource').map(e => e.name).find(n => /\/polyfill-\w+\.js/.test(n));
+  try { performance.setResourceTimingBufferSize(5000); } catch (e) {}
+  // Find the rotating polyfill-<hash>.js chunk URL. Cache it in localStorage so it survives the page reloads
+  // MangaFire triggers under load (its anti-bot re-challenge wipes window.__mfGet AND the resource-timing
+  // buffer); without this cache every reload stalls signing until the chunk re-appears in that volatile buffer.
+  const findUrl = () => {
+    try { const u = localStorage.getItem('__mfpoly'); if (u && /\/polyfill-\w+\.js/.test(u)) return u; } catch (e) {}
+    let u = performance.getEntriesByType('resource').map(e => e.name).find(n => /\/polyfill-\w+\.js/.test(n));
+    if (!u) u = [...document.querySelectorAll('link[href],script[src]')].map(el => el.href || el.src).find(n => /\/polyfill-\w+\.js/.test(n));
+    if (u) { try { localStorage.setItem('__mfpoly', u); } catch (e) {} }
+    return u;
+  };
+  const build = async () => {
+    let url = findUrl();
     if (!url) throw new Error('mf: polyfill chunk not loaded yet');
-    const mod = await import(url);
+    let mod;
+    try {
+      mod = await import(url);
+    } catch (e) {
+      // Stale cached URL (site redeployed a new hash) -> drop it, re-discover once from the live page.
+      try { localStorage.removeItem('__mfpoly'); } catch (_) {}
+      url = findUrl();
+      if (!url) throw new Error('mf: polyfill chunk not loaded yet');
+      mod = await import(url);
+    }
     if (!mod || !mod.c || !mod.a || !mod.r) throw new Error('mf: polyfill exports missing');
     const de = mod.c.create({ baseURL: '/api/v2', withCredentials: true, headers: { Accept: 'application/json' } });
     de.interceptors.request.use(e => mod.a(e, () => de.getUri(e)));   // vrf signer
     de.interceptors.response.use(e => mod.r(e));                      // response decryptor
     // Pass the query as a params OBJECT (not a raw string) so axios serializes it exactly as the site does —
     // the signer canonicalizes that form, so values like sort=views_30d:desc validate (a raw ":" string 422s).
-    window.__mfGet = async (full) => {
+    return async (full) => {
       const qi = full.indexOf('?');
       const path = qi < 0 ? full : full.slice(0, qi);
       const params = {};
@@ -469,6 +489,14 @@ MF_RECIPE_JS = r"""
       }
       return JSON.stringify((await de.get(path, { params })).data);
     };
+  };
+  if (!window.__mfGet) {
+    // One in-flight build shared by concurrent calls; clear it on failure so the next call retries cleanly.
+    window.__mfBuilding = window.__mfBuilding || build().then(
+      g => { window.__mfGet = g; return g; },
+      e => { window.__mfBuilding = null; throw e; },
+    );
+    await window.__mfBuilding;
   }
   return await window.__mfGet(PATH);
 })()
