@@ -1758,29 +1758,23 @@ fun Application.module() {
         }
 
         // One-time recovery: MangaFire's /api/v2 move changed every chapter URL, orphaning read-state (keyed by
-        // chapter URL). Re-link each series' old read URLs to the CURRENT chapters by chapter NUMBER - the old
-        // MangaFire URL encodes it as ".../<id>-chapter-<num>-<lang>". Marks every current version of a read
-        // number read. Idempotent (markRead de-dupes); an already-current URL parses no old number and is
-        // skipped. ?source=<id> scopes it (default: MangaFire).
+        // chapter URL). Take the read chapters from a PRE-CHANGE backup (which still carry number+scanlator) and
+        // mark the current chapters with the same (number, scanlator) read - precise, no scanlator guessing.
+        // ?backup=<name> picks the snapshot (default: newest auto - today's hasn't run, so it predates the change).
+        // ?source=<id> scopes it (default: MangaFire).
         post("/api/library/remap-reads") {
             val source = call.queryParam("source")?.toLongOrNull() ?: 6084907896154116083L // MangaFire
-            val oldNum = Regex("""-chapter-(\d+(?:\.\d+)?)-""")
-            val marked = withContext(Dispatchers.IO) {
-                var count = 0
-                LibraryStore.list().filter { it.sourceId == source }.forEach { e ->
-                    val readNums = ReadStore.readUrls(e.sourceId, e.mangaUrl)
-                        .mapNotNull { oldNum.find(it)?.groupValues?.getOrNull(1)?.toFloatOrNull() }
-                        .toSet()
-                    if (readNums.isEmpty()) return@forEach
-                    val newUrls = e.knownChapters.filter { it.number in readNums }.map { it.url }
-                    if (newUrls.isNotEmpty()) {
-                        ReadStore.markRead(e.sourceId, e.mangaUrl, newUrls)
-                        count += newUrls.size
-                    }
-                }
-                count
+            val name = call.queryParam("backup")
+                ?: mangautils.core.backup.LocalBackups.list().firstOrNull { it.kind == "auto" }?.name
+                ?: return@post call.respond(HttpStatusCode.BadRequest, ErrorDto("no local backup found"))
+            val restored = withContext(Dispatchers.IO) {
+                runCatching {
+                    mangautils.core.backup.BackupImport.remapReads(mangautils.core.backup.LocalBackups.read(name), source)
+                }.getOrElse { log.warn("remap-reads from {} failed: {}", name, it.message); null }
             }
-            call.respond(CountDto(marked))
+            if (restored == null) return@post call.respond(HttpStatusCode.InternalServerError, ErrorDto("remap failed - see logs"))
+            log.info("remap-reads: restored {} reads from backup '{}'", restored, name)
+            call.respond(CountDto(restored))
         }
 
         // Clear specific chapters' "new"/"new ver" flags for ONE series - badge only, does NOT touch

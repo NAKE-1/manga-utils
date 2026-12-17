@@ -91,6 +91,35 @@ object BackupImport {
         return ProtoBuf.decodeFromByteArray<Backup>(raw)
     }
 
+    /**
+     * One-time read-state repair after a source changed its chapter-URL scheme (e.g. MangaFire's /api/v2
+     * move orphaned read-state, which is keyed by chapter URL). Takes the chapters that were READ in a
+     * pre-change [gzBytes] backup — which still carry the chapter number AND scanlator — and marks the
+     * CURRENT library's chapters with the same (number, scanlator) read. Series URL is assumed unchanged
+     * (true for MangaFire). Returns how many chapter-reads were restored. Idempotent (markRead de-dupes).
+     */
+    fun remapReads(gzBytes: ByteArray, source: Long): Int {
+        val backup = decode(gzBytes)
+        var restored = 0
+        backup.backupManga.filter { it.source == source }.forEach { bm ->
+            val entry = LibraryStore.find(bm.source, bm.url) ?: return@forEach
+            val readKeys = bm.chapters.filter { it.read }
+                .map { it.chapterNumber to it.scanlator?.lowercase()?.ifBlank { null } }
+                .toSet()
+            if (readKeys.isEmpty()) return@forEach
+            val newUrls = entry.knownChapters.filter { ch ->
+                val cs = ch.scanlator?.lowercase()?.ifBlank { null }
+                readKeys.any { (n, bs) -> n == ch.number && (bs == null || cs == null || bs == cs) }
+            }.map { it.url }
+            if (newUrls.isNotEmpty()) {
+                ReadStore.markRead(bm.source, bm.url, newUrls)
+                restored += newUrls.size
+            }
+        }
+        log.info("remapReads(source={}): restored {} chapter-reads from backup", source, restored)
+        return restored
+    }
+
     /** Dry run: what a backup would import, without touching the library. */
     fun preview(gzBytes: ByteArray): Preview {
         val backup = decode(gzBytes)
