@@ -141,7 +141,9 @@ object ChapterIdentity {
         if (number == null || number < 0f) return false
         return versionsOf(title).any { v ->
             v.complete && v.number == number &&
-                (scanlator.isNullOrBlank() || v.scanlator.isNullOrBlank() || v.scanlator == scanlator)
+                // Case-insensitive: the same group can come back "Unofficial" from one jar build and
+                // "unofficial" from another (MangaFire's type casing), and that must still match the folder.
+                (scanlator.isNullOrBlank() || v.scanlator.isNullOrBlank() || v.scanlator.equals(scanlator, ignoreCase = true))
         }
     }
 

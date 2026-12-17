@@ -1751,10 +1751,36 @@ fun Application.module() {
         // Clear every series' "new chapters" flag (the ! badges) at once.
         post("/api/library/clear-new") {
             val n = withContext(Dispatchers.IO) {
-                LibraryStore.list().filter { it.newChapters.isNotEmpty() }
+                LibraryStore.list().filter { it.newChapters.isNotEmpty() || it.newVersions.isNotEmpty() }
                     .onEach { LibraryService.markSeen(it.sourceId, it.mangaUrl) }.size
             }
             call.respond(CountDto(n))
+        }
+
+        // One-time recovery: MangaFire's /api/v2 move changed every chapter URL, orphaning read-state (keyed by
+        // chapter URL). Re-link each series' old read URLs to the CURRENT chapters by chapter NUMBER - the old
+        // MangaFire URL encodes it as ".../<id>-chapter-<num>-<lang>". Marks every current version of a read
+        // number read. Idempotent (markRead de-dupes); an already-current URL parses no old number and is
+        // skipped. ?source=<id> scopes it (default: MangaFire).
+        post("/api/library/remap-reads") {
+            val source = call.queryParam("source")?.toLongOrNull() ?: 6084907896154116083L // MangaFire
+            val oldNum = Regex("""-chapter-(\d+(?:\.\d+)?)-""")
+            val marked = withContext(Dispatchers.IO) {
+                var count = 0
+                LibraryStore.list().filter { it.sourceId == source }.forEach { e ->
+                    val readNums = ReadStore.readUrls(e.sourceId, e.mangaUrl)
+                        .mapNotNull { oldNum.find(it)?.groupValues?.getOrNull(1)?.toFloatOrNull() }
+                        .toSet()
+                    if (readNums.isEmpty()) return@forEach
+                    val newUrls = e.knownChapters.filter { it.number in readNums }.map { it.url }
+                    if (newUrls.isNotEmpty()) {
+                        ReadStore.markRead(e.sourceId, e.mangaUrl, newUrls)
+                        count += newUrls.size
+                    }
+                }
+                count
+            }
+            call.respond(CountDto(marked))
         }
 
         // Clear specific chapters' "new"/"new ver" flags for ONE series - badge only, does NOT touch
