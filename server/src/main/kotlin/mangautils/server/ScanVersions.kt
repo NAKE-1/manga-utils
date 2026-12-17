@@ -99,8 +99,16 @@ object ScanVersions {
         // "Have" = the exact URL is on disk OR we hold the same (number, scanlator) under a different URL.
         // The number+scanlator fallback bridges a changed chapter URL (a re-upload, or MangaFire's /api/v2
         // move) to the copy already downloaded — without it, every known chapter reads as a missing version.
+        // Match against the single versionsOf() list already read above, NOT ChapterIdentity.hasVersionOf
+        // (which re-runs versionsOf -> a filesystem stat) on every chapter. have() is called several times
+        // per chapter across the whole library, so the per-chapter stat turned the plan into tens of
+        // thousands of stats on the passthrough disk (6-12s). This keeps it to one versionsOf per series.
         fun have(c: mangautils.core.library.ChapterRef) =
-            c.url in onDiskUrls || ChapterIdentity.hasVersionOf(entry.title, c.number, c.scanlator)
+            c.url in onDiskUrls ||
+                (c.number >= 0f && onDiskVersions.any { v ->
+                    v.number == c.number &&
+                        (c.scanlator.isNullOrBlank() || v.scanlator.isNullOrBlank() || v.scanlator.equals(c.scanlator, ignoreCase = true))
+                })
         val chapters =
             byNumber.entries.sortedBy { it.key }.map { (number, versions) ->
                 val missing = versions.filter { !have(it) && it.url !in brokenUrls && !locked(it) }
