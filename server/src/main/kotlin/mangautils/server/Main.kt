@@ -1750,8 +1750,10 @@ fun Application.module() {
         }
         // Clear every series' "new chapters" flag (the ! badges) at once.
         post("/api/library/clear-new") {
+            val source = call.queryParam("source")?.toLongOrNull() // optional: scope to one source
             val n = withContext(Dispatchers.IO) {
-                LibraryStore.list().filter { it.newChapters.isNotEmpty() || it.newVersions.isNotEmpty() }
+                LibraryStore.list()
+                    .filter { (source == null || it.sourceId == source) && (it.newChapters.isNotEmpty() || it.newVersions.isNotEmpty()) }
                     .onEach { LibraryService.markSeen(it.sourceId, it.mangaUrl) }.size
             }
             call.respond(CountDto(n))
