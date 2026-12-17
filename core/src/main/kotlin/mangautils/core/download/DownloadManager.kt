@@ -223,9 +223,14 @@ class DownloadManager(
         // before versioning is stored as a plain "Chapter 4" with no scanlator suffix. Without this the
         // new suffixed path wouldn't exist and we'd fetch a second copy of the same thing.
         // ponytail: rescans the series when its directory changes; a persisted index if it drags.
-        if (existingPolicy == ExistingPolicy.SKIP && ChapterIdentity.hasVersion(title, chapter.url)) {
+        // hasVersion matches the exact URL; hasVersionOf also matches a copy held under a DIFFERENT URL
+        // (same number+scanlator) — so a chapter whose URL changed (re-upload, or MangaFire's /api/v2 move)
+        // isn't fetched a second time.
+        val haveIt = ChapterIdentity.hasVersion(title, chapter.url) ||
+            ChapterIdentity.hasVersionOf(title, runCatching { chapter.chapter_number }.getOrDefault(-1f), runCatching { chapter.scanlator }.getOrNull())
+        if (existingPolicy == ExistingPolicy.SKIP && haveIt) {
             job.attempts.add(
-                JobAttempt(sourceId = 0, target = chapter.name, outcome = "skipped", message = "already downloaded (this exact upload)"),
+                JobAttempt(sourceId = 0, target = chapter.name, outcome = "skipped", message = "already downloaded (same chapter, maybe new URL)"),
             )
             StatusStore.save(job)
             log.debug("Skipping '{}' - this upload is already on disk", chapter.name)

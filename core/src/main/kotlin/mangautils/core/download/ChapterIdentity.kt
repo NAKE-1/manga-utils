@@ -127,6 +127,24 @@ object ChapterIdentity {
         number: Float,
     ): Boolean = versionsOf(title).any { it.complete && it.number == number }
 
+    /**
+     * Do we hold THIS upload under a different URL? Bridges a chapter whose URL changed (a source re-upload,
+     * or an API URL-scheme change like MangaFire's /api/v2 move) to the copy already on disk: match by number
+     * and scanlator, so a known chapter with a new URL still reads as downloaded instead of re-fetching.
+     * Scanlator is matched only when BOTH sides know it (pre-P1 folders have none), so it never over-rejects.
+     */
+    fun hasVersionOf(
+        title: String,
+        number: Float?,
+        scanlator: String?,
+    ): Boolean {
+        if (number == null || number < 0f) return false
+        return versionsOf(title).any { v ->
+            v.complete && v.number == number &&
+                (scanlator.isNullOrBlank() || v.scanlator.isNullOrBlank() || v.scanlator == scanlator)
+        }
+    }
+
     /** Chapter URLs we already hold, for computing what's missing. */
     fun downloadedUrls(title: String): Set<String> =
         versionsOf(title).filter { it.complete }.mapNotNull { it.url }.toSet()

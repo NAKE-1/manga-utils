@@ -913,7 +913,7 @@ private fun cachedDetail(e: LibraryEntry): DetailDto {
         // alternates you're trying to fetch. Matches legacy name-only folders too, via their ComicInfo.
         ChapterDto(
             it.url, it.name, it.scanlator, it.dateUpload, it.number,
-            runCatching { ChapterIdentity.hasVersion(e.title, it.url) }.getOrDefault(false),
+            runCatching { ChapterIdentity.hasVersion(e.title, it.url) || ChapterIdentity.hasVersionOf(e.title, it.number, it.scanlator) }.getOrDefault(false),
             unavailableBy[it.url],
             locked = it.dateUpload > now,
             unlockAt = if (it.dateUpload > now) it.dateUpload else 0,
@@ -1624,14 +1624,20 @@ fun Application.module() {
                         disambiguateScanlators(d.chapters.map { ch ->
                             val chName = runCatching { ch.name }.getOrDefault("")
                             val chUrl = runCatching { ch.url }.getOrDefault("")
+                            val chScan = runCatching { ch.scanlator }.getOrNull()
+                            val chNum = runCatching { mangautils.core.util.ChapterNumber.of(ch, mangaTitle) }.getOrDefault(-1f)
                             val du = runCatching { ch.date_upload }.getOrDefault(0)
                             ChapterDto(
                                 url = chUrl,
                                 name = chName,
-                                scanlator = runCatching { ch.scanlator }.getOrNull(),
+                                scanlator = chScan,
                                 dateUpload = du,
-                                number = runCatching { mangautils.core.util.ChapterNumber.of(ch, mangaTitle) }.getOrDefault(-1f),
-                                downloaded = runCatching { ChapterIdentity.hasVersion(diskTitle, chUrl) }.getOrDefault(false),
+                                number = chNum,
+                                // URL match first; fall back to number+scanlator so a chapter whose URL changed
+                                // (e.g. MangaFire's /api/v2 move) still links to the copy already on disk.
+                                downloaded = runCatching {
+                                    ChapterIdentity.hasVersion(diskTitle, chUrl) || ChapterIdentity.hasVersionOf(diskTitle, chNum, chScan)
+                                }.getOrDefault(false),
                                 locked = du > now,
                                 unlockAt = if (du > now) du else 0,
                             )

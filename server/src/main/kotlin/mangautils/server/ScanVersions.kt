@@ -95,16 +95,21 @@ object ScanVersions {
         fun locked(c: mangautils.core.library.ChapterRef) = c.dateUpload > now
         // Group the source's chapters by number so the report reads per chapter, not per URL.
         val byNumber = entry.knownChapters.groupBy { it.number }
+        // "Have" = the exact URL is on disk OR we hold the same (number, scanlator) under a different URL.
+        // The number+scanlator fallback bridges a changed chapter URL (a re-upload, or MangaFire's /api/v2
+        // move) to the copy already downloaded — without it, every known chapter reads as a missing version.
+        fun have(c: mangautils.core.library.ChapterRef) =
+            c.url in onDiskUrls || ChapterIdentity.hasVersionOf(entry.title, c.number, c.scanlator)
         val chapters =
             byNumber.entries.sortedBy { it.key }.map { (number, versions) ->
-                val missing = versions.filter { it.url !in onDiskUrls && it.url !in brokenUrls && !locked(it) }
+                val missing = versions.filter { !have(it) && it.url !in brokenUrls && !locked(it) }
                 ChapterPlan(
                     number = number,
                     name = versions.firstOrNull()?.name.orEmpty(),
-                    have = versions.filter { it.url in onDiskUrls }.map { it.scanlator ?: "?" },
+                    have = versions.filter { have(it) }.map { it.scanlator ?: "?" },
                     missing = missing.map { it.scanlator ?: "?" },
                     missingUrls = missing.map { it.url },
-                    broken = versions.filter { it.url !in onDiskUrls && it.url in brokenUrls }.map { it.scanlator ?: "?" },
+                    broken = versions.filter { !have(it) && it.url in brokenUrls }.map { it.scanlator ?: "?" },
                 )
             }
         val missingCount = chapters.sumOf { it.missing.size }
