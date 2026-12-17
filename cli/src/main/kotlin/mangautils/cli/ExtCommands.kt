@@ -34,9 +34,9 @@ class ExtRepoCommand : CliktCommand(name = "repo") {
 
 class ExtRepoAddCommand : CliktCommand(name = "add") {
     override fun help(context: Context) =
-        "Add an extension repository index URL (e.g. .../index.min.json)"
+        "Add an extension repository index URL (e.g. .../index.pb)"
 
-    private val url by argument(name = "url", help = "URL of the repo index.min.json")
+    private val url by argument(name = "url", help = "URL of the repo index (index.pb)")
 
     override fun run() {
         val u = url.trim()
@@ -65,7 +65,7 @@ class ExtRepoAddDefaultCommand : CliktCommand(name = "add-default") {
     override fun help(context: Context) = "Add the default Keiyoushi extension repository"
 
     override fun run() {
-        val u = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json"
+        val u = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb"
         if (RepoStore.add(u)) echo("${Style.ok("Added")} Keiyoushi repo") else echo(Style.dim("Keiyoushi repo already present"))
     }
 }

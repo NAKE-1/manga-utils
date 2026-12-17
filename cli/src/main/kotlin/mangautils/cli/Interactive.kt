@@ -182,7 +182,7 @@ object Interactive {
                 }
             }
             5 -> {
-                RepoStore.add("https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json")
+                RepoStore.add("https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb")
                 println(Style.ok("Added Keiyoushi repo."))
             }
             6 -> configureSourceFlow()

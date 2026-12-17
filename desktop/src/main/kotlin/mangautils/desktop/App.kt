@@ -1206,7 +1206,7 @@ private fun RepoDialog(onClose: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(newUrl, { newUrl = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("index.min.json URL") })
+                OutlinedTextField(newUrl, { newUrl = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("index.pb URL") })
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("OK", color = MuTheme.Vermilion) } },

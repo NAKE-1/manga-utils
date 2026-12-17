@@ -268,7 +268,7 @@ class MainWindow {
     }
 
     private fun addRepo() {
-        val url = JOptionPane.showInputDialog(frame, "Repo index.min.json URL:") ?: return
+        val url = JOptionPane.showInputDialog(frame, "Repo index URL (…/index.pb):") ?: return
         status.text = "Validating..."
         bg {
             val entries = runCatching { ExtensionRepoClient().fetchIndex(url.trim()) }.getOrNull()
@@ -477,7 +477,7 @@ class MainWindow {
     }
 
     private companion object {
-        const val KEIYOUSHI = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json"
+        const val KEIYOUSHI = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb"
     }
 }
 

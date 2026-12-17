@@ -260,7 +260,7 @@ export function Extensions() {
       {tab === 'repos' && (
         <>
           <div className="ext-search">
-            <input value={repoInput} onChange={(e) => setRepoInput(e.target.value)} placeholder="Repo index URL (…/index.min.json)" spellCheck={false} autoCapitalize="off" autoCorrect="off" onKeyDown={(e) => { if (e.key === 'Enter') addRepo() }} />
+            <input value={repoInput} onChange={(e) => setRepoInput(e.target.value)} placeholder="Repo index URL (…/index.pb)" spellCheck={false} autoCapitalize="off" autoCorrect="off" onKeyDown={(e) => { if (e.key === 'Enter') addRepo() }} />
             <button className="btn primary" onClick={addRepo}>Add</button>
           </div>
           {repoMsg && <div className="set-msg err" style={{ padding: '0 16px 8px' }}>{repoMsg}</div>}
