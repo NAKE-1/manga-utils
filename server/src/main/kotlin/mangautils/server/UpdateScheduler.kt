@@ -93,7 +93,8 @@ object UpdateScheduler {
             // point. The new-chapter vs new-version split is only about the badge, not what gets fetched.
             // Skip anything still LOCKED (future date_upload) - it would just fail; newlyUnlocked carries
             // the ones that have since become readable, so those download now.
-            val fresh = (r.newChapters + r.newVersions).filterNot { it.url in unavailable || it.dateUpload > now } +
+            val fresh = (r.newChapters + r.newVersions)
+                .filterNot { it.url in unavailable || mangautils.core.util.ChapterLock.isLocked(it.name, it.dateUpload, now) } +
                 r.newlyUnlocked.filterNot { it.url in unavailable }
             val chapters = fresh.distinctBy { it.url }.map { DownloadQueue.Chapter(it.url, it.name) }
             if (chapters.isNotEmpty()) {

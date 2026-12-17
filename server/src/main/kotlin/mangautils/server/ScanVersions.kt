@@ -92,7 +92,8 @@ object ScanVersions {
         // so it must not count as "missing" - queuing it just fails until it unlocks. The scheduled update's
         // newlyUnlocked path auto-downloads it once its date passes.
         val now = System.currentTimeMillis()
-        fun locked(c: mangautils.core.library.ChapterRef) = c.dateUpload > now
+        fun locked(c: mangautils.core.library.ChapterRef) =
+            mangautils.core.util.ChapterLock.isLocked(c.name, c.dateUpload, now)
         // Group the source's chapters by number so the report reads per chapter, not per URL.
         val byNumber = entry.knownChapters.groupBy { it.number }
         // "Have" = the exact URL is on disk OR we hold the same (number, scanlator) under a different URL.

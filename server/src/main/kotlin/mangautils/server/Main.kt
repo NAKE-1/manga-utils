@@ -915,7 +915,7 @@ private fun cachedDetail(e: LibraryEntry): DetailDto {
             it.url, it.name, it.scanlator, it.dateUpload, it.number,
             runCatching { ChapterIdentity.hasVersion(e.title, it.url) || ChapterIdentity.hasVersionOf(e.title, it.number, it.scanlator) }.getOrDefault(false),
             unavailableBy[it.url],
-            locked = it.dateUpload > now,
+            locked = mangautils.core.util.ChapterLock.isLocked(it.name, it.dateUpload, now),
             unlockAt = if (it.dateUpload > now) it.dateUpload else 0,
         )
     }),
@@ -1638,7 +1638,7 @@ fun Application.module() {
                                 downloaded = runCatching {
                                     ChapterIdentity.hasVersion(diskTitle, chUrl) || ChapterIdentity.hasVersionOf(diskTitle, chNum, chScan)
                                 }.getOrDefault(false),
-                                locked = du > now,
+                                locked = mangautils.core.util.ChapterLock.isLocked(chName, du, now),
                                 unlockAt = if (du > now) du else 0,
                             )
                         }),
