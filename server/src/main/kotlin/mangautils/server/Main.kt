@@ -883,7 +883,16 @@ private const val BROWSE_TTL_MS = 300_000L
 private val browseCache = ConcurrentHashMap<String, Pair<Long, PageResultDto>>()
 
 // Cache thumbnailed cover bytes (per cover url) so the grid isn't re-fetching + re-resizing.
+// In-memory is the hot tier; the disk tier below persists the shrunk bytes so a restart (every deploy)
+// doesn't re-decode + re-resize every on-screen cover on the first library load.
 private val coverCache = ConcurrentHashMap<String, ByteArray>()
+private val coverThumbDir: java.nio.file.Path by lazy {
+    AppConfig.dataDir.resolve("cover-thumbs").also { runCatching { java.nio.file.Files.createDirectories(it) } }
+}
+private fun coverThumbPath(url: String): java.nio.file.Path =
+    coverThumbDir.resolve(
+        java.security.MessageDigest.getInstance("SHA-256").digest(url.toByteArray()).joinToString("") { "%02x".format(it) },
+    )
 
 /**
  * The source sometimes lists the same chapter twice under one group name — e.g. two distinct "Gamma 3"
@@ -3284,13 +3293,28 @@ fun Application.module() {
             val url = call.queryParam("url") ?: return@get call.respond(HttpStatusCode.BadRequest)
             val title = call.queryParam("title")
             val bytes = coverCache[url] ?: withContext(mangautils.core.async.Pools.cover) {
-                // Offline-first: a downloaded series' cover on disk wins over the source.
-                val raw = title?.let { t -> DownloadManager.localCover(t)?.let { p -> runCatching { java.nio.file.Files.readAllBytes(p) }.getOrNull() } }
-                    ?: SourceImage.coverBytes(id, url)
-                raw?.let { CoverImage.thumbnail(it) }?.also { coverCache[url] = it }
+                val thumbPath = coverThumbPath(url)
+                // Disk tier: the shrunk bytes from a previous run - no re-decode/re-resize after a restart.
+                runCatching { if (java.nio.file.Files.isRegularFile(thumbPath)) java.nio.file.Files.readAllBytes(thumbPath) else null }.getOrNull()
+                    ?.also { coverCache[url] = it }
+                    ?: run {
+                        // Offline-first: a downloaded series' cover on disk wins over the source.
+                        val raw = title?.let { t -> DownloadManager.localCover(t)?.let { p -> runCatching { java.nio.file.Files.readAllBytes(p) }.getOrNull() } }
+                            ?: SourceImage.coverBytes(id, url)
+                        raw?.let { CoverImage.thumbnail(it) }?.also { thumb ->
+                            coverCache[url] = thumb
+                            // Persist atomically so the resize is computed once, ever (survives restarts).
+                            runCatching {
+                                val tmp = java.nio.file.Files.createTempFile(coverThumbDir, "cv", ".tmp")
+                                java.nio.file.Files.write(tmp, thumb)
+                                java.nio.file.Files.move(tmp, thumbPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+                            }
+                        }
+                    }
             }
             if (bytes == null) call.respond(HttpStatusCode.NotFound) else {
-                call.response.headers.append(HttpHeaders.CacheControl, "public, max-age=86400")
+                // A cover URL is content-addressed (it carries an id/hash), so treat it as immutable.
+                call.response.headers.append(HttpHeaders.CacheControl, "public, max-age=31536000, immutable")
                 call.respondBytes(bytes, sniffImageType(bytes))
             }
         }
