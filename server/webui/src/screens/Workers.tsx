@@ -250,7 +250,7 @@ function MainEgressControl({ workers }: { workers: WorkerStatus[] }) {
             })}
           </select>
           <div className="set-hint" style={{ marginTop: 4 }}>{busy ? 'Switching…' : data.current ? `On: ${data.current}` : 'Direct (campus NAT)'}</div>
-          <div className="set-hint" style={{ marginTop: 4 }}>● = a worker is egressing there. Only your own nodes (rotund-*) route for main; Mullvad exits are worker-only (main has no seat).</div>
+          <div className="set-hint" style={{ marginTop: 4 }}>● = a worker is egressing there. rotund-apple1 is on-campus (no IP change); pick rotund-banana1 or a Mullvad city to go off-campus. A Mullvad exit can take a few seconds to connect before traffic actually moves.</div>
           {err && <div className="set-hint" style={{ marginTop: 4, color: '#e5484d' }}>{err}</div>}
         </>
       )}

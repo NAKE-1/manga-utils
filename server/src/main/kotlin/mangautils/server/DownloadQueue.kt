@@ -773,7 +773,6 @@ object DownloadQueue {
 
     @Synchronized
     fun loadAndResume() {
-        WorkerDelegate.cleanStaging() // discard any half-pulled worker transfers from before the restart
         val pf = mangautils.core.util.SafeFile.read(queueFile) { runCatching { pjson.decodeFromString<PFile>(it) }.getOrNull() } ?: return
         if (pf.tasks.isEmpty()) return
         var interrupted = 0; var kept = 0
@@ -806,6 +805,10 @@ object DownloadQueue {
         seq = (pf.tasks.maxOfOrNull { it.order.toLong() } ?: -1L) + 1 // don't collide new ids/order with restored
         log.info("download queue restored: {} interrupted (tap Resume), {} finished kept", interrupted, kept)
         persist()
+        // Discard half-pulled worker transfers from before the restart. Done AFTER the restore (not before) so
+        // a cold scan of every series dir on the NTFS downloads mount can't delay the queue showing up - tasks
+        // restore as "interrupted" (manual Resume) so nothing re-pulls before this finishes.
+        Thread { runCatching { WorkerDelegate.cleanStaging() } }.apply { isDaemon = true; name = "dl-staging-clean" }.start()
     }
 
     private fun repairFor(t: Task) {
