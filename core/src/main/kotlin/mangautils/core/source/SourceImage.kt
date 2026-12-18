@@ -12,8 +12,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import okhttp3.Request
 import org.slf4j.LoggerFactory
@@ -22,33 +20,6 @@ import org.slf4j.LoggerFactory
  * Streams images straight from a source (covers + reader pages) using that source's own OkHttp
  * client and headers — so reading works without downloading, exactly like Suwayomi.
  */
-/**
- * Restores the per-host throttle MangaFire's extension dropped. Upstream commit cfd3bf218a (2026-12-12)
- * changed `rateLimit(2)` (all hosts, incl. the image CDN) to `rateLimit(2) { it.host == baseUrlHost }`,
- * so the CDN ran unthrottled - a big mass-download (Eleceed, 992 ch) then hammered the mfcdn edges at
- * ~8 concurrent full speed and Cloudflare IP-banned the egress. We route MangaFire's API through the
- * browser-sign sidecar, not the jar's client, so the jar rate-limit never applied anyway; pace the CDN
- * here instead. Default 2 req/s (the old value, never banned); raise MANGAFIRE_CDN_RPS to go faster at
- * your own risk. Only mfcdn hosts are throttled - every other source is untouched.
- */
-private object CdnRateLimiter {
-    private val rps = (System.getenv("MANGAFIRE_CDN_RPS")?.toIntOrNull() ?: 2).coerceAtLeast(1)
-    private val minIntervalMs = 1000L / rps
-    private val mutex = Mutex()
-    private var nextSlot = 0L
-
-    suspend fun acquire(url: String) {
-        if (!url.contains("mfcdn", ignoreCase = true)) return
-        val wait = mutex.withLock {
-            val now = System.currentTimeMillis()
-            val slot = maxOf(now, nextSlot)
-            nextSlot = slot + minIntervalMs
-            slot - now
-        }
-        if (wait > 0) delay(wait)
-    }
-}
-
 object SourceImage {
     private val log = LoggerFactory.getLogger(javaClass)
 
@@ -124,7 +95,6 @@ object SourceImage {
         }
         var gone = false // image genuinely missing (4xx) → mirrors won't help, stop
         for ((i, alt) in candidates.withIndex()) {
-            CdnRateLimiter.acquire(alt ?: page.imageUrl ?: "") // pace MangaFire CDN edges (no-op for other hosts)
             val bytes = try {
                 withTimeout(7_000) {
                     val resp = if (alt == null) {
