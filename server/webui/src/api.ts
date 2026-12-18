@@ -507,6 +507,12 @@ export const api = {
     return r.json() as Promise<{ ok: boolean; error?: string }>
   },
   fleetFlows: () => getJson<FleetDto>('/api/fleet/flows', 1, 15000),
+  // Main's own Tailscale exit node (VM 101), same control the workers have.
+  egressExitNodes: () => getJson<ExitNodesDto>('/api/egress/exit-nodes', 1, 20000),
+  egressSetExit: async (node: string): Promise<ExitNodesDto> => {
+    const r = await fetch(`/api/egress/exit-node?node=${encodeURIComponent(node)}`, { method: 'POST' })
+    return r.json() as Promise<ExitNodesDto>
+  },
 }
 
 export interface FleetSource { id: number; name: string }

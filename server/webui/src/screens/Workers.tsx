@@ -205,6 +205,43 @@ function ExitNodeControl({ name, onChanged }: { name: string; onChanged?: () => 
   )
 }
 
+// Main's own exit node (VM 101). Plain picker: Off or one of the tailnet's exit nodes. Routes ALL of
+// main's egress through it (global, not per-source) to dodge a source's IP ban. After switching we flush
+// IP-bound state (cf_clearance, sockets) so it takes effect with no restart.
+function MainEgressControl() {
+  const [data, setData] = useState<ExitNodesDto | null>(null)
+  const [busy, setBusy] = useState(false)
+  const load = () => api.egressExitNodes().then(setData).catch(() => setData({ available: false, current: '', nodes: [], error: 'unreachable' }))
+  useEffect(() => { load() }, [])
+  async function choose(node: string) {
+    setBusy(true)
+    try { const d = await api.egressSetExit(node); setData(d); await api.resetEgress().catch(() => {}) } finally { setBusy(false) }
+  }
+  if (!data) return null
+  const value = data.nodes.find((n) => n.current)?.ip ?? ''
+  return (
+    <div className="wh-card">
+      <div className="set-row-label">Main egress (this server's exit node)</div>
+      {!data.available ? (
+        <div className="set-hint" style={{ marginTop: 6 }}>
+          Tailscale not reachable from the container — mount the host's tailscaled socket + CLI (see deploy notes).
+          {data.error ? ` (${data.error})` : ''}
+        </div>
+      ) : (
+        <>
+          <select className="set-input" style={{ marginTop: 6 }} value={value} disabled={busy} onChange={(e) => choose(e.target.value)}>
+            <option value="">Off (direct campus egress)</option>
+            {data.nodes.map((n) => (
+              <option key={n.ip} value={n.ip} disabled={!n.online}>{n.name}{n.online ? '' : ' (offline)'}</option>
+            ))}
+          </select>
+          <div className="set-hint" style={{ marginTop: 4 }}>{busy ? 'Switching…' : data.current ? `On: ${data.current}` : 'Direct (campus NAT)'}</div>
+        </>
+      )}
+    </div>
+  )
+}
+
 // Human "2h 14m" from seconds.
 function uptime(s?: number | null): string {
   if (!s || s <= 0) return ''
@@ -448,6 +485,9 @@ export default function Workers() {
         )}
         {spreadMsg && <span style={{ fontSize: 13, color: 'var(--muted)' }}>{spreadMsg}</span>}
       </div>
+
+      {/* Main's own exit node - lets this server hop onto a Tailscale exit like the workers do */}
+      <MainEgressControl />
 
       {/* Fleet flow map - lives right above the node list */}
       {workers.length > 0 && (

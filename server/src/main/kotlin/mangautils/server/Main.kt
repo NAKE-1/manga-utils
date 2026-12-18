@@ -2601,6 +2601,17 @@ fun Application.module() {
             log.info("egress reset: flushed cookies + evicted connections + un-stuck sources (JCEF {} cookie(s))", jcefCookies)
             call.respond(EgressResetDto(jcefCookies))
         }
+        // Main's own Tailscale exit node (same control the workers have, on VM 101). List + set.
+        get("/api/egress/exit-nodes") {
+            call.respond(withContext(Dispatchers.IO) { MainEgress.list() })
+        }
+        post("/api/egress/exit-node") {
+            val node = call.queryParam("node").orEmpty() // ip/name, or blank to turn off
+            val err = withContext(Dispatchers.IO) { MainEgress.set(node) }
+            if (err != null) return@post call.respond(HttpStatusCode.BadGateway, ErrorDto("exit-node switch failed: $err"))
+            log.info("main exit node set to {}", node.ifBlank { "<off>" })
+            call.respond(withContext(Dispatchers.IO) { MainEgress.list() })
+        }
         get("/api/dev/captcha/stats") {
             call.respond(AutoSolveStatsDto(AutoSolveStats.solved, AutoSolveStats.failed, AutoSolveStats.reloads, AutoSolveStats.avgMs(),
                 AutoSolveStats.recent().map { AttemptDto(it.at, it.result, it.clicks, it.tries, it.ms) }))
@@ -3429,6 +3440,57 @@ private suspend fun proxyToEgress(call: ApplicationCall, base: String) {
         val bytes = r.body?.bytes() ?: ByteArray(0)
         r.header("Cache-Control")?.let { call.response.headers.append(HttpHeaders.CacheControl, it) }
         call.respondBytes(bytes, ContentType.parse(r.header("Content-Type") ?: "application/octet-stream"), HttpStatusCode.fromValue(r.code))
+    }
+}
+
+// ---- Main's own Tailscale exit node: shells `tailscale` on VM 101, exactly like each worker LXC does on
+// itself (WorkerMode). Routes ALL of main's egress through a chosen exit node (own box or a Mullvad server)
+// to escape a source's IP ban, no per-source routing and no restart. Needs the `tailscale` CLI in the
+// container + the host's tailscaled socket mounted (see deploy notes). Global, not per-source. ----
+@kotlinx.serialization.Serializable
+private class TsPeer(val HostName: String = "", val DNSName: String = "", val TailscaleIPs: List<String> = emptyList(), val ExitNodeOption: Boolean = false, val ExitNode: Boolean = false, val Online: Boolean = false)
+@kotlinx.serialization.Serializable
+private class TsStatus(val Peer: Map<String, TsPeer> = emptyMap())
+@kotlinx.serialization.Serializable
+private data class ExitNodeDto(val name: String, val ip: String, val online: Boolean, val current: Boolean)
+@kotlinx.serialization.Serializable
+private data class ExitNodesDto(val available: Boolean, val current: String, val nodes: List<ExitNodeDto>, val error: String? = null)
+
+private object MainEgress {
+    private val tsJson = Json { ignoreUnknownKeys = true }
+    private val mullvadCodeRe = Regex("""-([a-z]+)-wg""") // us-mia-wg-001 -> "mia"
+    private fun runCmd(vararg cmd: String): Pair<Int, String> = runCatching {
+        val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        if (!p.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)) { p.destroyForcibly(); return -1 to "timed out" }
+        p.exitValue() to out
+    }.getOrElse { -1 to (it.message ?: "tailscale not available") }
+
+    fun list(): ExitNodesDto {
+        val (code, out) = runCmd("tailscale", "status", "--json")
+        if (code != 0) return ExitNodesDto(false, "", emptyList(), out.trim().take(200).ifBlank { "tailscale unavailable" })
+        val st = runCatching { tsJson.decodeFromString<TsStatus>(out) }.getOrNull()
+            ?: return ExitNodesDto(false, "", emptyList(), "could not parse tailscale status")
+        // Only offer exits that egress clean for BOTH Atsumaru and MangaFire: drop any Mullvad server in a
+        // state the workers learned is source-restricted (23.234.x states for Atsu, Dallas/Denver for MF).
+        // Your own exit nodes (rotund-*) carry no Mullvad city code and are always shown.
+        val restricted = runCatching { Workers.restrictedStates() }.getOrDefault(emptySet())
+        val nodes = st.Peer.values.filter { it.ExitNodeOption }.filter { p ->
+            if ("mullvad" !in (p.HostName + p.DNSName).lowercase()) return@filter true
+            val city = mullvadCodeRe.find(p.HostName.lowercase())?.groupValues?.getOrNull(1)
+            city != null && city !in restricted
+        }.map { p ->
+            ExitNodeDto(p.HostName.ifBlank { p.DNSName.substringBefore('.') }.ifBlank { p.TailscaleIPs.firstOrNull() ?: "?" },
+                p.TailscaleIPs.firstOrNull().orEmpty(), p.Online, p.ExitNode)
+        }.sortedBy { it.name }
+        return ExitNodesDto(true, nodes.firstOrNull { it.current }?.name.orEmpty(), nodes)
+    }
+
+    /** Set (or, blank, clear) main's exit node. Returns null on success, else the CLI error. */
+    fun set(node: String): String? {
+        val (code, out) = if (node.isBlank()) runCmd("tailscale", "set", "--exit-node=")
+            else runCmd("tailscale", "set", "--exit-node=$node", "--exit-node-allow-lan-access")
+        return if (code != 0) out.trim().take(200).ifBlank { "tailscale set failed" } else null
     }
 }
 
