@@ -208,7 +208,7 @@ function ExitNodeControl({ name, onChanged }: { name: string; onChanged?: () => 
 // Main's own exit node (VM 101). Plain picker: Off or one of the tailnet's exit nodes. Routes ALL of
 // main's egress through it (global, not per-source) to dodge a source's IP ban. After switching we flush
 // IP-bound state (cf_clearance, sockets) so it takes effect with no restart.
-function MainEgressControl() {
+function MainEgressControl({ workers }: { workers: WorkerStatus[] }) {
   const [data, setData] = useState<ExitNodesDto | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -223,6 +223,11 @@ function MainEgressControl() {
   }
   if (!data) return null
   const value = data.nodes.find((n) => n.current)?.ip ?? ''
+  // Map Mullvad state code -> worker names egressing through it, so the picker shows fleet allocation.
+  const cityOf = (s: string) => s.toLowerCase().match(/^[a-z]+/)?.[0] ?? ''
+  const usedBy: Record<string, string[]> = {}
+  for (const w of workers) if (w.online && w.exitCity) (usedBy[cityOf(w.exitCity)] ||= []).push(w.name)
+  const nodeCity = (name: string) => name.match(/-([a-z]+)-wg/)?.[1] ?? '' // mullvad only; own nodes -> ''
   return (
     <div className="wh-card">
       <div className="set-row-label">Main egress (this server's exit node)</div>
@@ -235,11 +240,17 @@ function MainEgressControl() {
         <>
           <select className="set-input" style={{ marginTop: 6 }} value={value} disabled={busy} onChange={(e) => choose(e.target.value)}>
             <option value="">Off (direct campus egress)</option>
-            {data.nodes.map((n) => (
-              <option key={n.ip} value={n.ip} disabled={!n.online}>{n.name}{n.online ? '' : ' (offline)'}</option>
-            ))}
+            {data.nodes.map((n) => {
+              const on = usedBy[nodeCity(n.name)] // workers egressing through this city
+              return (
+                <option key={n.ip} value={n.ip} disabled={!n.online}>
+                  {n.name}{on?.length ? ` ● in use: ${on.join(', ')}` : ''}{n.online ? '' : ' (offline)'}
+                </option>
+              )
+            })}
           </select>
           <div className="set-hint" style={{ marginTop: 4 }}>{busy ? 'Switching…' : data.current ? `On: ${data.current}` : 'Direct (campus NAT)'}</div>
+          <div className="set-hint" style={{ marginTop: 4 }}>● = a worker is egressing there. Only your own nodes (rotund-*) route for main; Mullvad exits are worker-only (main has no seat).</div>
           {err && <div className="set-hint" style={{ marginTop: 4, color: '#e5484d' }}>{err}</div>}
         </>
       )}
@@ -492,7 +503,7 @@ export default function Workers() {
       </div>
 
       {/* Main's own exit node - lets this server hop onto a Tailscale exit like the workers do */}
-      <MainEgressControl />
+      <MainEgressControl workers={workers} />
 
       {/* Fleet flow map - lives right above the node list */}
       {workers.length > 0 && (

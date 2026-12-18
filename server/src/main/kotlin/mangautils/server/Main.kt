@@ -3458,6 +3458,7 @@ private data class ExitNodesDto(val available: Boolean, val current: String, val
 
 private object MainEgress {
     private val tsJson = Json { ignoreUnknownKeys = true }
+    private val mullvadCodeRe = Regex("""-([a-z]+)-wg""") // us-mia-wg-001 -> "mia"
     private fun runCmd(vararg cmd: String): Pair<Int, String> = runCatching {
         val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText()
@@ -3470,15 +3471,24 @@ private object MainEgress {
         if (code != 0) return ExitNodesDto(false, "", emptyList(), out.trim().take(200).ifBlank { "tailscale unavailable" })
         val st = runCatching { tsJson.decodeFromString<TsStatus>(out) }.getOrNull()
             ?: return ExitNodesDto(false, "", emptyList(), "could not parse tailscale status")
-        // Only our own direct exit nodes (rotund-*). The tailnet also lists Mullvad location exit nodes, but
-        // they're add-on/subscription-gated and DON'T route on this tailnet — setting one is a silent no-op
-        // (traffic stays on campus), so listing them only misleads. Drop anything with a Mullvad city code.
-        val nodes = st.Peer.values.filter { it.ExitNodeOption && "mullvad" !in (it.HostName + it.DNSName).lowercase() }
+        // Our own direct exit nodes (rotund-*) first - these actually route for main. Then a fleet-overview of
+        // the US Mullvad cities (one server each, source-restricted states dropped): main has no Mullvad seat so
+        // picking one is a no-op for main, but the UI marks which ones a WORKER is egressing through so you can
+        // see fleet allocation + pick a free box. Worldwide Mullvad (500+) is trimmed to US (sources are US).
+        val restricted = runCatching { Workers.restrictedStates() }.getOrDefault(emptySet())
+        val peers = st.Peer.values.filter { it.ExitNodeOption }
+        val own = peers.filter { "mullvad" !in (it.HostName + it.DNSName).lowercase() }.sortedBy { it.HostName }
+        val seenCity = HashSet<String>()
+        val usClean = peers.filter { "mullvad" in (it.HostName + it.DNSName).lowercase() && it.HostName.lowercase().startsWith("us-") }
             .sortedBy { it.HostName }
-            .map { p ->
-                ExitNodeDto(p.HostName.ifBlank { p.DNSName.substringBefore('.') }.ifBlank { p.TailscaleIPs.firstOrNull() ?: "?" },
-                    p.TailscaleIPs.firstOrNull().orEmpty(), p.Online, p.ExitNode)
+            .filter { p ->
+                val city = mullvadCodeRe.find(p.HostName.lowercase())?.groupValues?.getOrNull(1) ?: return@filter false
+                city !in restricted && seenCity.add(city) // clean city, first server only
             }
+        val nodes = (own + usClean).map { p ->
+            ExitNodeDto(p.HostName.ifBlank { p.DNSName.substringBefore('.') }.ifBlank { p.TailscaleIPs.firstOrNull() ?: "?" },
+                p.TailscaleIPs.firstOrNull().orEmpty(), p.Online, p.ExitNode)
+        }
         return ExitNodesDto(true, nodes.firstOrNull { it.current }?.name.orEmpty(), nodes)
     }
 
