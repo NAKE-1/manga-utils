@@ -266,7 +266,10 @@ img { display: block; }
 .grid {
   display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 12px; padding: 0 16px;
 }
-@media (min-width: 520px) { .grid { grid-template-columns: repeat(4, 1fr); } }
+/* Wider screens (tablet/PC) keep the phone's cover SIZE and just add columns, instead of stretching
+   a fixed 4 columns across the whole monitor (which made covers huge on desktop). auto-fill at the
+   phone cover width (~120px) gives 3 on a phone, many on a wide screen, all the same size. */
+@media (min-width: 520px) { .grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); } }
 
 /* ---- Detail page -------------------------------------------------------- */
 .detail-back {
