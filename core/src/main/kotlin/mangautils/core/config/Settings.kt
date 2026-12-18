@@ -44,6 +44,11 @@ data class Settings(
     /** Which worker to use when [workerDispatch] is on. "" = Auto (any enabled + online node); otherwise
      *  the chosen node's name. */
     val workerNode: String = "",
+    /** Per-source egress routing: sourceId (as a string) -> worker node name. When set, main routes that
+     *  source's browse/search/reader-page fetches (and a NEW series' detail fetch) through that worker's
+     *  egress instead of main's own IP. Use when a source Cloudflare-bans main's IP (e.g. MangaFire): point
+     *  it at a worker with a clean egress and keep reading/browsing. Empty map = every source fetches directly. */
+    val sourceEgress: Map<String, String> = emptyMap(),
     /** Use worker nodes to help check the library for updates (split the scan across main + worker). Off by
      *  default - scanning hits sources harder than downloads, so this is a deliberate opt-in. */
     val workerUpdateChecking: Boolean = false,

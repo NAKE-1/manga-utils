@@ -18,7 +18,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.install
+import io.ktor.server.request.uri
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.http.content.singlePageApplication
 import io.ktor.server.netty.Netty
@@ -516,6 +518,7 @@ private data class SettingsDto(
     val webviewEngine: String,
     val workerDispatch: Boolean,
     val workerNode: String,
+    val sourceEgress: Map<String, String>,
     val workerUpdateChecking: Boolean,
     val parallelUpdateScan: Boolean,
 )
@@ -634,6 +637,7 @@ private data class SettingsPatch(
     val webviewEngine: String? = null,
     val workerDispatch: Boolean? = null,
     val workerNode: String? = null,
+    val sourceEgress: Map<String, String>? = null,
     val workerUpdateChecking: Boolean? = null,
     val parallelUpdateScan: Boolean? = null,
 )
@@ -724,7 +728,7 @@ private fun settingsDto(s: mangautils.core.config.Settings) = SettingsDto(
     s.autoBackupEnabled, s.autoBackupHour, s.autoBackupKeep,
     s.flareSolverrEnabled, s.flareSolverrUrl, s.flareSolverrSession, s.flareSolverrSessionTtlMinutes, s.flareSolverrTimeoutMs,
     s.usbBackupDir, s.discordWebhookUrl, s.notify, s.verboseLogging, s.autoSolveCaptcha, s.webviewEngine,
-    s.workerDispatch, s.workerNode, s.workerUpdateChecking, s.parallelUpdateScan,
+    s.workerDispatch, s.workerNode, s.sourceEgress, s.workerUpdateChecking, s.parallelUpdateScan,
 )
 
 @Serializable
@@ -1605,6 +1609,12 @@ fun Application.module() {
         get("/api/sources/{id}/manga") {
             val id = call.sourceId() ?: return@get call.respond(HttpStatusCode.BadRequest, "bad source id")
             val url = call.queryParam("url") ?: return@get call.respond(HttpStatusCode.BadRequest, "missing url")
+            // Routed source: a KNOWN series serves from main's cache (correct local flags, no blocked fetch);
+            // a NEW series is fetched via the worker (its empty flags are correct for main too, nothing held).
+            egressBase(id)?.let { base ->
+                val e = LibraryStore.find(id, url)
+                return@get if (e != null) call.respond(cachedDetail(e)) else proxyToEgress(call, base)
+            }
             val refresh = call.queryParam("refresh")?.toBoolean() == true
             val key = "$id|$url"
             val detail = withContext(mangautils.core.async.Pools.source) {
@@ -2449,6 +2459,7 @@ fun Application.module() {
             body.webviewEngine?.let { e -> s = s.copy(webviewEngine = if (e == "chrome") "chrome" else "jcef") }
             body.workerDispatch?.let { s = s.copy(workerDispatch = it) }
             body.workerNode?.let { s = s.copy(workerNode = it) }
+            body.sourceEgress?.let { s = s.copy(sourceEgress = it) }
             body.workerUpdateChecking?.let { s = s.copy(workerUpdateChecking = it) }
             body.parallelUpdateScan?.let { s = s.copy(parallelUpdateScan = it) }
             withContext(Dispatchers.IO) { SettingsStore.save(s) }
@@ -3292,6 +3303,13 @@ fun Application.module() {
             val id = call.querySourceId() ?: return@get call.respond(HttpStatusCode.BadRequest)
             val url = call.queryParam("url") ?: return@get call.respond(HttpStatusCode.BadRequest)
             val title = call.queryParam("title")
+            // Routed source: only hop to the worker when main has no local/cached copy (would hit the blocked source).
+            egressBase(id)?.let { base ->
+                val cached = coverCache[url] != null ||
+                    runCatching { java.nio.file.Files.isRegularFile(coverThumbPath(url)) }.getOrDefault(false) ||
+                    (title != null && DownloadManager.localCover(title) != null)
+                if (!cached) return@get proxyToEgress(call, base)
+            }
             val bytes = coverCache[url] ?: withContext(mangautils.core.async.Pools.cover) {
                 val thumbPath = coverThumbPath(url)
                 // Disk tier: the shrunk bytes from a previous run - no re-decode/re-resize after a restart.
@@ -3325,6 +3343,12 @@ fun Application.module() {
             val index = call.queryParam("index")?.toIntOrNull() ?: return@get call.respond(HttpStatusCode.BadRequest)
             val title = call.queryParam("title")
             val name = call.queryParam("name")
+            // Routed source: an undownloaded page is fetched via the worker's egress; a downloaded page serves locally.
+            egressBase(id)?.let { base ->
+                val hasLocal = title != null && name != null &&
+                    runCatching { LocalChapterReader.localChapter(title, name, chapter) }.getOrNull() != null
+                if (!hasLocal) return@get proxyToEgress(call, base)
+            }
             // Next-chapter preload requests are marked so they're visible in the log even for
             // cached/downloaded pages (normal /img/page logging stays filtered to keep the console clean).
             // One line per preloaded chapter (on its first page) instead of one per page.
@@ -3383,12 +3407,38 @@ private fun io.ktor.server.application.ApplicationCall.sourceId(): Long? = param
 
 private fun io.ktor.server.application.ApplicationCall.querySourceId(): Long? = request.queryParameters["source"]?.toLongOrNull()
 
+// ---- Per-source egress: route a source's fetches through a worker's clean IP when main's own IP is
+// blocked by the source (e.g. a Cloudflare ban). A worker is a full server, so it serves the same
+// /api/sources/... and /img/... endpoints via its own egress + sign sidecar — we just forward to it. ----
+private val egressClient = okhttp3.OkHttpClient.Builder()
+    .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+    .callTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+    .build()
+
+/** The worker base URL this source is pinned to egress through, or null (fetch directly on main). */
+private fun egressBase(id: Long): String? =
+    runCatching { SettingsStore.get().sourceEgress[id.toString()] }.getOrNull()?.takeIf { it.isNotBlank() }
+        ?.let { name -> WorkerStore.list().firstOrNull { it.name == name && it.enabled }?.url?.trimEnd('/') }
+
+/** Forward this exact GET (same path + query) to the worker and stream its response straight back. */
+private suspend fun proxyToEgress(call: ApplicationCall, base: String) {
+    val resp = withContext(Dispatchers.IO) {
+        runCatching { egressClient.newCall(okhttp3.Request.Builder().url(base + call.request.uri).build()).execute() }.getOrNull()
+    } ?: return call.respond(HttpStatusCode.BadGateway, ErrorDto("egress worker unreachable"))
+    resp.use { r ->
+        val bytes = r.body?.bytes() ?: ByteArray(0)
+        r.header("Cache-Control")?.let { call.response.headers.append(HttpHeaders.CacheControl, it) }
+        call.respondBytes(bytes, ContentType.parse(r.header("Content-Type") ?: "application/octet-stream"), HttpStatusCode.fromValue(r.code))
+    }
+}
+
 private suspend fun browse(
     call: io.ktor.server.application.ApplicationCall,
     kind: String,
     op: suspend (Long, Int) -> eu.kanade.tachiyomi.source.model.MangasPage,
 ) {
     val id = call.sourceId() ?: return call.respond(HttpStatusCode.BadRequest, "bad source id")
+    egressBase(id)?.let { return proxyToEgress(call, it) } // route this source's browse through a worker
     val page = call.queryParam("page")?.toIntOrNull() ?: 1
     val key = "$id|$kind|$page"
     val now = System.currentTimeMillis()

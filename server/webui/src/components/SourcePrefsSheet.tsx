@@ -11,6 +11,9 @@ export function SourcePrefsSheet({ sourceId, sourceName, onClose }: { sourceId: 
   const [prefs, setPrefs] = useState<SourcePref[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [drafts, setDrafts] = useState<Record<number, string>>({})
+  // Per-source egress: route this source's fetches through a worker's IP (use when a source Cloudflare-bans main).
+  const [workers, setWorkers] = useState<string[]>([])
+  const [egressMap, setEgressMap] = useState<Record<string, string>>({})
 
   const load = useCallback(() => {
     setError(null)
@@ -19,6 +22,18 @@ export function SourcePrefsSheet({ sourceId, sourceName, onClose }: { sourceId: 
       .catch((e) => { setPrefs([]); setError(e?.message || 'Could not load this source’s settings') })
   }, [sourceId])
   useEffect(() => { load() }, [load])
+  useEffect(() => {
+    api.getSettings().then((s) => setEgressMap(s.sourceEgress || {})).catch(() => {})
+    fetch('/api/workers').then((r) => r.json()).then((w: Array<{ name: string; enabled: boolean }>) =>
+      setWorkers((w || []).filter((x) => x.enabled).map((x) => x.name))).catch(() => {})
+  }, [sourceId])
+
+  async function setEgressFor(name: string) {
+    const next = { ...egressMap }
+    if (name) next[sourceId] = name; else delete next[sourceId]
+    setEgressMap(next)
+    try { await api.saveSettings({ sourceEgress: next }) } catch { toast('Couldn’t save egress', 'error') }
+  }
 
   // Reflect the change locally right away so toggles/selects respond instantly, then persist. A silent
   // re-read afterwards picks up any server-side dependent-pref changes; on error we revert to truth.
@@ -55,6 +70,18 @@ export function SourcePrefsSheet({ sourceId, sourceName, onClose }: { sourceId: 
         </div>
         {prefs === null ? <div className="spinner" /> : (
           <div className="prefs-list">
+            {workers.length > 0 && (
+              <div className="pref-row">
+                <div className="pref-head">
+                  <div className="pref-title">Fetch via</div>
+                  <div className="pref-summary">Route this source through a worker’s IP — use if it has Cloudflare-banned your server’s IP.</div>
+                </div>
+                <select className="lib-sel" value={egressMap[sourceId] || ''} onChange={(e) => setEgressFor(e.target.value)}>
+                  <option value="">Main (direct)</option>
+                  {workers.map((w) => <option key={w} value={w}>{w}</option>)}
+                </select>
+              </div>
+            )}
             {error && <div className="prefs-error">{error}</div>}
             {prefs.length === 0 && !error && <div className="set-hint">This source has no configurable settings.</div>}
             {prefs.map((p) => {
