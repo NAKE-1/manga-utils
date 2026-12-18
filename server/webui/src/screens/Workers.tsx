@@ -211,11 +211,15 @@ function ExitNodeControl({ name, onChanged }: { name: string; onChanged?: () => 
 function MainEgressControl() {
   const [data, setData] = useState<ExitNodesDto | null>(null)
   const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
   const load = () => api.egressExitNodes().then(setData).catch(() => setData({ available: false, current: '', nodes: [], error: 'unreachable' }))
   useEffect(() => { load() }, [])
   async function choose(node: string) {
-    setBusy(true)
-    try { const d = await api.egressSetExit(node); setData(d); await api.resetEgress().catch(() => {}) } finally { setBusy(false) }
+    setBusy(true); setErr('')
+    // On a failed switch keep the real node list (reload it) and show the error - never setData the error body.
+    try { const d = await api.egressSetExit(node); setData(d); await api.resetEgress().catch(() => {}) }
+    catch (e) { setErr(e instanceof Error ? e.message : String(e)); await load() }
+    finally { setBusy(false) }
   }
   if (!data) return null
   const value = data.nodes.find((n) => n.current)?.ip ?? ''
@@ -236,6 +240,7 @@ function MainEgressControl() {
             ))}
           </select>
           <div className="set-hint" style={{ marginTop: 4 }}>{busy ? 'Switching…' : data.current ? `On: ${data.current}` : 'Direct (campus NAT)'}</div>
+          {err && <div className="set-hint" style={{ marginTop: 4, color: '#e5484d' }}>{err}</div>}
         </>
       )}
     </div>

@@ -511,6 +511,8 @@ export const api = {
   egressExitNodes: () => getJson<ExitNodesDto>('/api/egress/exit-nodes', 1, 20000),
   egressSetExit: async (node: string): Promise<ExitNodesDto> => {
     const r = await fetch(`/api/egress/exit-node?node=${encodeURIComponent(node)}`, { method: 'POST' })
+    // On failure the body is {error}, not an ExitNodesDto - throw so the caller keeps the real list.
+    if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { error?: string }).error || `switch failed (${r.status})`)
     return r.json() as Promise<ExitNodesDto>
   },
 }
