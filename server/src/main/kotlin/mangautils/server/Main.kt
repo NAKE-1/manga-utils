@@ -3471,18 +3471,24 @@ private object MainEgress {
         if (code != 0) return ExitNodesDto(false, "", emptyList(), out.trim().take(200).ifBlank { "tailscale unavailable" })
         val st = runCatching { tsJson.decodeFromString<TsStatus>(out) }.getOrNull()
             ?: return ExitNodesDto(false, "", emptyList(), "could not parse tailscale status")
-        // Only offer exits that egress clean for BOTH Atsumaru and MangaFire: drop any Mullvad server in a
-        // state the workers learned is source-restricted (23.234.x states for Atsu, Dallas/Denver for MF).
-        // Your own exit nodes (rotund-*) carry no Mullvad city code and are always shown.
+        // Keep the list short + known-good. Your own exit nodes (rotund-*, no Mullvad city code) always show.
+        // Mullvad: US servers only (sources are US-accessed, like the workers), one per city, and drop any
+        // city the workers learned is source-restricted (23.234.x states for Atsu, Dallas/Denver for MF) so
+        // every option egresses clean for BOTH sources.
         val restricted = runCatching { Workers.restrictedStates() }.getOrDefault(emptySet())
-        val nodes = st.Peer.values.filter { it.ExitNodeOption }.filter { p ->
-            if ("mullvad" !in (p.HostName + p.DNSName).lowercase()) return@filter true
-            val city = mullvadCodeRe.find(p.HostName.lowercase())?.groupValues?.getOrNull(1)
-            city != null && city !in restricted
-        }.map { p ->
+        val peers = st.Peer.values.filter { it.ExitNodeOption }
+        val own = peers.filter { "mullvad" !in (it.HostName + it.DNSName).lowercase() }.sortedBy { it.HostName }
+        val seenCity = HashSet<String>()
+        val usClean = peers.filter { "mullvad" in (it.HostName + it.DNSName).lowercase() && it.HostName.lowercase().startsWith("us-") }
+            .sortedBy { it.HostName }
+            .filter { p ->
+                val city = mullvadCodeRe.find(p.HostName.lowercase())?.groupValues?.getOrNull(1) ?: return@filter false
+                city !in restricted && seenCity.add(city) // clean city, first server only
+            }
+        val nodes = (own + usClean).map { p ->
             ExitNodeDto(p.HostName.ifBlank { p.DNSName.substringBefore('.') }.ifBlank { p.TailscaleIPs.firstOrNull() ?: "?" },
                 p.TailscaleIPs.firstOrNull().orEmpty(), p.Online, p.ExitNode)
-        }.sortedBy { it.name }
+        }
         return ExitNodesDto(true, nodes.firstOrNull { it.current }?.name.orEmpty(), nodes)
     }
 
