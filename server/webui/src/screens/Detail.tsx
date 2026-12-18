@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, coverUrl, pageUrl, mediaType, STATUS_LABELS, Detail as DetailT, MangaState, Source, isRedundantPart } from '../api'
 import { clearPositions } from './Reader'
@@ -90,6 +90,50 @@ function saveView(key: string, v: ChapterView) {
   } catch { /* quota — losing a view preference is not worth surfacing */ }
 }
 
+type ChapterT = DetailT['chapters'][number]
+
+// Memoized so toggling the menu / description / title (each re-renders Detail) does NOT re-render every
+// chapter row. On a long series the row count is huge (Atsumaru lists ~3300 rows for Eleceed vs ~990 on
+// MangaFire), and re-rendering all of them on each interaction was the lag. A row now re-renders only
+// when its OWN props change (read, selected, download progress) - callbacks are kept stable below.
+const ChapterRow = memo(function ChapterRow({
+  c, read, bm, sel, resume, isNew, isNewVer, selecting, prog, onRow, onDl,
+}: {
+  c: ChapterT
+  read: boolean; bm: boolean; sel: boolean; resume: boolean
+  isNew: boolean; isNewVer: boolean; selecting: boolean
+  prog?: { done: number; total: number; state: string }
+  onRow: (c: ChapterT) => void
+  onDl: (c: ChapterT) => void
+}) {
+  const broken = !c.downloaded && !!c.unavailable
+  const locked = !c.downloaded && !!c.locked && (c.unlockAt ?? 0) > Date.now()
+  const meta = locked
+    ? `Unlocks ${untilUnlock(c.unlockAt ?? 0)}  ·  ${dateFmt(c.unlockAt ?? 0)}`
+    : [c.scanlator, dateFmt(c.dateUpload)].filter(Boolean).join('  ·  ')
+  const downloading = !!prog && (prog.state === 'running' || prog.state === 'queued')
+  return (
+    <div className={'chapter-row' + (read ? ' read' : '') + (resume ? ' resume' : '') + (sel ? ' sel' : '') + (broken ? ' broken' : '') + (locked ? ' locked' : '')} onClick={() => onRow(c)}>
+      {selecting && <span className={'ch-check' + (sel ? ' on' : '')} />}
+      <div className="chapter-text">
+        <div className="chapter-name">{isNew && <span className="chapter-new">NEW</span>}{!isNew && isNewVer && <span className="chapter-newver">NEW VER</span>}{resume && !read && <span className="chapter-resume">RESUME</span>}{broken && <span className="chapter-broken">UNAVAILABLE</span>}{locked && <span className="chapter-locked"><IconLock className="chapter-locki" />LOCKED</span>}{c.name}</div>
+        {meta && <div className="chapter-meta">{meta}</div>}
+      </div>
+      {!selecting && (downloading
+        ? <span className="chapter-dlbtn"><ProgressRing pct={prog!.total > 0 ? (prog!.done / prog!.total) * 100 : 0} size={26} /></span>
+        : locked
+        ? <span className="chapter-dlbtn locked" title={`Locked. Unlocks ${untilUnlock(c.unlockAt ?? 0)}`} aria-label="Locked"><IconLock /></span>
+        : <button
+            className={'chapter-dlbtn' + (c.downloaded ? ' done' : '') + (broken ? ' broken' : '')}
+            onClick={(e) => { e.stopPropagation(); onDl(c) }}
+            title={c.downloaded ? 'Downloaded' : broken ? `Unavailable — ${c.unavailable}` : 'Download'}
+            aria-label={broken ? 'Unavailable — download anyway' : 'Download'}
+          ><IconDownload /></button>)}
+      {bm && <IconBookmarkSm filled className="chapter-bm" />}
+    </div>
+  )
+})
+
 export function Detail() {
   const { sourceId = '' } = useParams()
   const [sp] = useSearchParams()
@@ -121,6 +165,11 @@ export function Detail() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [menuOpen, setMenuOpen] = useState(false)
   const [dlFilter, setDlFilter] = useState<DlFilter>(savedView?.dl ?? 'all')
+  // Stable callbacks for the memoized rows: a ref holds the latest closures, the wrappers never change
+  // identity, so opening the menu/description doesn't invalidate every row's props.
+  const rowActionsRef = useRef<{ onRow: (c: ChapterT) => void; onDl: (c: ChapterT) => void }>({ onRow: () => {}, onDl: () => {} })
+  const onRowStable = useCallback((c: ChapterT) => rowActionsRef.current.onRow(c), [])
+  const onDlStable = useCallback((c: ChapterT) => rowActionsRef.current.onDl(c), [])
 
   // Persist the chapter view whenever you change it, so reopening this manga looks how you left it.
   useEffect(() => { if (url) saveView(viewKey, { tab, asc, dl: dlFilter }) }, [viewKey, url, tab, asc, dlFilter])
@@ -352,47 +401,35 @@ export function Detail() {
     if (last && last.number === c.number && c.number > 0) last.items.push(c)
     else groups.push({ number: c.number, items: [c] })
   }
-  const renderRow = (c: (typeof chaps)[number]) => {
-    const read = chapterRead(c, readSet, readNums)
-    const bm = state.bookmarks.includes(c.url)
-    // A chapter the source can't serve. Worth saying so on the row — otherwise it looks like any
-    // other undownloaded chapter and you find out only after waiting for it to fail.
-    const broken = !c.downloaded && !!c.unavailable
-    // Locked = source lists it with a future release date (Tapas scheduled/paywalled). It downloads itself
-    // once it unlocks (the library check picks it up), so the row is informational, not actionable.
-    const locked = !c.downloaded && !!c.locked && (c.unlockAt ?? 0) > Date.now()
-    const meta = locked
-      ? `Unlocks ${untilUnlock(c.unlockAt ?? 0)}  ·  ${dateFmt(c.unlockAt ?? 0)}`
-      : [c.scanlator, dateFmt(c.dateUpload)].filter(Boolean).join('  ·  ')
-    const prog = dlProg[c.url]
-    const downloading = prog && (prog.state === 'running' || prog.state === 'queued')
-    const sel = selected.has(c.url)
-    const onRow = () => {
-      if (selecting) { toggleSelect(c.url); return }
-      if (locked) { toast(`Locked. Unlocks ${untilUnlock(c.unlockAt ?? 0)}; it downloads automatically once free.`); return }
-      openChapter(c.url, c.name)
+  // Latest row-click logic, captured fresh each render but called through the stable wrappers above.
+  rowActionsRef.current.onRow = (c) => {
+    if (selecting) { toggleSelect(c.url); return }
+    if (!c.downloaded && !!c.locked && (c.unlockAt ?? 0) > Date.now()) {
+      toast(`Locked. Unlocks ${untilUnlock(c.unlockAt ?? 0)}; it downloads automatically once free.`); return
     }
-    return (
-      <div key={c.url} className={'chapter-row' + (read ? ' read' : '') + (c.url === resumeUrl ? ' resume' : '') + (sel ? ' sel' : '') + (broken ? ' broken' : '') + (locked ? ' locked' : '')} onClick={onRow}>
-        {selecting && <span className={'ch-check' + (sel ? ' on' : '')} />}
-        <div className="chapter-text">
-          <div className="chapter-name">{newSet.has(c.url) && <span className="chapter-new">NEW</span>}{!newSet.has(c.url) && newVerSet.has(c.url) && <span className="chapter-newver">NEW VER</span>}{c.url === resumeUrl && !read && <span className="chapter-resume">RESUME</span>}{broken && <span className="chapter-broken">UNAVAILABLE</span>}{locked && <span className="chapter-locked"><IconLock className="chapter-locki" />LOCKED</span>}{c.name}</div>
-          {meta && <div className="chapter-meta">{meta}</div>}
-        </div>
-        {!selecting && (downloading
-          ? <span className="chapter-dlbtn"><ProgressRing pct={prog.total > 0 ? (prog.done / prog.total) * 100 : 0} size={26} /></span>
-          : locked
-          ? <span className="chapter-dlbtn locked" title={`Locked. Unlocks ${untilUnlock(c.unlockAt ?? 0)}`} aria-label="Locked"><IconLock /></span>
-          : <button
-              className={'chapter-dlbtn' + (c.downloaded ? ' done' : '') + (broken ? ' broken' : '')}
-              onClick={(e) => { e.stopPropagation(); if (c.downloaded) return; if (broken) askForce(c); else downloadChapters([{ url: c.url, name: c.name }]) }}
-              title={c.downloaded ? 'Downloaded' : broken ? `Unavailable — ${c.unavailable}` : 'Download'}
-              aria-label={broken ? 'Unavailable — download anyway' : 'Download'}
-            ><IconDownload /></button>)}
-        {bm && <IconBookmarkSm filled className="chapter-bm" />}
-      </div>
-    )
+    openChapter(c.url, c.name)
   }
+  rowActionsRef.current.onDl = (c) => {
+    if (c.downloaded) return
+    if (c.unavailable) askForce(c)
+    else downloadChapters([{ url: c.url, name: c.name }])
+  }
+  const renderRow = (c: ChapterT) => (
+    <ChapterRow
+      key={c.url}
+      c={c}
+      read={chapterRead(c, readSet, readNums)}
+      bm={state.bookmarks.includes(c.url)}
+      sel={selected.has(c.url)}
+      resume={c.url === resumeUrl}
+      isNew={newSet.has(c.url)}
+      isNewVer={newVerSet.has(c.url)}
+      selecting={selecting}
+      prog={dlProg[c.url]}
+      onRow={onRowStable}
+      onDl={onDlStable}
+    />
+  )
 
   return (
     <BackWrap nav={nav}>
